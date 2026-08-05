@@ -9,9 +9,11 @@ Every attribution records the rung that produced it, so a report can state
 "68% from IaC, 9% from AWS-generated tags, 13% unattributed" rather than a
 single unqualified coverage number.
 
-Rungs implemented here need no AWS API access at all — they read the CUR and
-the repo. Rungs 4, 5, 7 and 8 require describe calls, Config or CloudTrail and
-are wired in with the AWS collector.
+Rungs implemented here (1, 2, 3) need no AWS API access at all — they read the
+CUR and the repo. Rungs 4, 5, 7, 8 and 9 require describe calls, Config or
+CloudTrail and arrive with the AWS collector. Rung 6 (creation timestamp) is
+collected but deliberately never attributes ownership: it says *when*, never
+*who*. Rung 10 is the human question, raised by `question_for`.
 """
 
 from __future__ import annotations

@@ -185,13 +185,19 @@ def derive(store: Store, *, billing_period: str | None = None) -> RateCard:
 
 
 def effective_discount(store: Store, *, billing_period: str | None = None) -> float | None:
-    """Observed discount off public on-demand cost, as a fraction.
+    """Observed rate discount off public on-demand cost, as a fraction.
 
     Derived by comparing net (post-discount) to gross (pre-discount) cost on the
-    same line items. Returns None when the CUR carries no net columns, which
-    means no EDP/PPA is visible and list price is what this customer pays.
+    same usage line items. Returns None when the CUR carries no net columns,
+    which means no EDP/PPA is visible and list price is what this customer pays.
+
+    Restricted to usage rows on purpose. Credits and refunds also reduce the
+    bill, but they are one-off adjustments rather than a negotiated *rate*, and
+    including them would inflate the discount we then price findings against —
+    overstating savings in exactly the direction we are trying to avoid.
     """
-    where = ["1=1"]
+    usage_types = ", ".join(f"'{t}'" for t in USAGE_LINE_ITEM_TYPES)
+    where = [f"line_item_type IN ({usage_types})"]
     params: list = []
     if billing_period:
         where.append("billing_period = ?")

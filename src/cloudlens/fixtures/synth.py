@@ -66,9 +66,16 @@ def _row(
     ri_unused_recurring: float = 0.0,
     tag_asg: str = "",
     tag_owner: str = "",
+    discountable: bool = True,
 ) -> dict:
-    """One CUR line. net_* columns carry the EDP discount."""
-    keep = 1.0 - EDP_DISCOUNT
+    """One CUR line.
+
+    net_* columns carry the EDP discount when `discountable`. Credits, refunds
+    and tax are applied *after* rate discounts in a real bill, so for those the
+    net and gross figures are equal — which is what makes them poisonous to a
+    naive discount calculation.
+    """
+    keep = (1.0 - EDP_DISCOUNT) if discountable else 1.0
     return {
         "billing_period": f"{period}-01T00:00:00Z",
         "payer_account_id": "111122223333",
@@ -231,6 +238,7 @@ def _monthly_rows(period: str) -> list[dict]:
         _row(
             period=period,
             line_item_type="Tax",
+            discountable=False,
             product_code="",
             usage_type="Tax",
             usage_amount=0.0,
@@ -239,6 +247,7 @@ def _monthly_rows(period: str) -> list[dict]:
         _row(
             period=period,
             line_item_type="Credit",
+            discountable=False,
             product_code="AmazonEC2",
             usage_type="BoxUsage:m5.xlarge",
             usage_amount=0.0,
@@ -247,6 +256,7 @@ def _monthly_rows(period: str) -> list[dict]:
         _row(
             period=period,
             line_item_type="Refund",
+            discountable=False,
             product_code="AmazonS3",
             usage_type="TimedStorage-ByteHrs",
             usage_amount=0.0,
@@ -307,22 +317,25 @@ def generate(
 
 
 def _expected_amortized(row: dict) -> float:
-    """Ground-truth amortization, written independently of the SQL."""
-    keep = 1.0 - EDP_DISCOUNT
+    """Ground-truth amortization, written independently of the SQL.
+
+    Reads the net_* fields the row already carries rather than re-deriving the
+    discount, so a row that is deliberately not discounted stays that way.
+    """
     t = row["line_item_type"]
     if t == "SavingsPlanCoveredUsage":
-        return row["sp_effective_cost"] * keep
+        return row["sp_net_effective_cost"]
     if t == "SavingsPlanRecurringFee":
         return row["sp_total_commitment"] - row["sp_used_commitment"]
     if t in ("SavingsPlanNegation", "SavingsPlanUpfrontFee"):
         return 0.0
     if t == "DiscountedUsage":
-        return row["ri_effective_cost"] * keep
+        return row["ri_net_effective_cost"]
     if t == "RIFee":
-        return (row["ri_unused_amort_upfront"] + row["ri_unused_recurring"]) * keep
+        return row["ri_net_unused_amort_upfront"] + row["ri_net_unused_recurring"]
     if t == "Fee" and row.get("ri_arn"):
         return 0.0
-    return row["unblended_cost"] * keep
+    return row["net_unblended_cost"]
 
 
 def _write_table(con, name: str, rows: list[dict]) -> None:

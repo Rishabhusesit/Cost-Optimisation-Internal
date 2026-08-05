@@ -132,32 +132,3 @@ def reconcile(
         )
 
     return Reconciliation(periods=periods, tolerance=tolerance)
-
-
-def self_consistency(store: Store) -> dict[str, float]:
-    """Internal check that the amortization formula does not double-count.
-
-    Over a full billing period the amortized total should be close to the
-    unblended total: amortization moves commitment cost *within* the term, so a
-    large gap on a single month is expected, but a gap of the same size as the
-    Savings Plan spend usually means covered usage has been counted twice.
-
-    Returns the ratio per period for display; interpretation is the caller's.
-    """
-    rows = store.rows(
-        f"""
-        SELECT
-            billing_period,
-            SUM(billed_cost)         AS billed,
-            SUM(net_amortized_cost)  AS amortized
-        FROM {LINES}
-        WHERE billing_period IS NOT NULL
-        GROUP BY 1
-        ORDER BY 1
-        """
-    )
-    out = {}
-    for period, billed, amortized in rows:
-        if billed:
-            out[period] = (amortized or 0.0) / billed
-    return out

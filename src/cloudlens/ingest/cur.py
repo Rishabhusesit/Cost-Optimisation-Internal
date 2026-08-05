@@ -25,35 +25,69 @@ class Ingested:
     source: str
 
 
-def _scan_expr(source: str) -> str:
-    """DuckDB read function for a CUR location.
+_PARQUET_SUFFIXES = (".parquet", ".pq")
+_CSV_SUFFIXES = (".csv", ".csv.gz", ".csv.zst", ".gz")
 
-    Handles a single file, a glob, or a directory of hive-partitioned exports.
+
+def _resolve_source(source: str) -> tuple[str, str]:
+    """Work out the glob pattern and file format for a CUR location.
+
+    Format is decided from the *file extension being matched*, never by looking
+    for a substring in the path: a CSV export living under a directory called
+    "parquet-exports" must still be read as CSV.
     """
     s = str(source)
     lowered = s.lower()
+    is_remote = lowered.startswith("s3://")
+    has_glob = any(ch in s for ch in "*?[")
 
-    if any(ch in s for ch in "*?[") or lowered.endswith((".parquet", ".csv", ".csv.gz")):
-        pattern = s
-    else:
-        # A directory: CUR exports are partitioned, so recurse.
-        pattern = s.rstrip("/") + "/**/*"
-        if not lowered.startswith("s3://") and Path(s).is_dir():
-            if any(Path(s).rglob("*.parquet")):
-                pattern += ".parquet"
-            elif any(Path(s).rglob("*.csv.gz")):
-                pattern += ".csv.gz"
-            elif any(Path(s).rglob("*.csv")):
-                pattern += ".csv"
-            else:
-                raise FileNotFoundError(f"No .parquet or .csv files found under {s}")
-        else:
-            pattern += ".parquet"
+    # An explicit file or glob: trust the extension it ends with. A bare glob
+    # such as "exports/*" has none, so it falls through to probing below.
+    if lowered.endswith(_PARQUET_SUFFIXES):
+        return s, "parquet"
+    if lowered.endswith(_CSV_SUFFIXES):
+        return s, "csv"
+    if has_glob:
+        raise ValueError(
+            f"Cannot tell the file format from {s!r} — end the pattern with "
+            "an extension, e.g. '*.parquet' or '*.csv.gz'."
+        )
 
-    if pattern.lower().endswith(".parquet") or ".parquet" in pattern.lower():
-        return f"read_parquet('{pattern}', union_by_name=true, filename=true)"
+    base = s.rstrip("/")
+
+    # Remote prefixes cannot be probed cheaply; CUR exports default to parquet.
+    if is_remote:
+        return f"{base}/**/*.parquet", "parquet"
+
+    path = Path(s)
+    if path.is_dir():
+        for suffixes, fmt in ((_PARQUET_SUFFIXES, "parquet"), (_CSV_SUFFIXES, "csv")):
+            for suffix in suffixes:
+                if next(path.rglob(f"*{suffix}"), None) is not None:
+                    return f"{base}/**/*{suffix}", fmt
+        raise FileNotFoundError(f"No .parquet or .csv files found under {s}")
+
+    if not path.exists():
+        raise FileNotFoundError(f"CUR source not found: {s}")
+
+    # An extensionless file: peek at the parquet magic bytes.
+    try:
+        with path.open("rb") as handle:
+            magic = handle.read(4)
+    except OSError:
+        magic = b""
+    return s, "parquet" if magic == b"PAR1" else "csv"
+
+
+def _scan_expr(source: str) -> str:
+    """DuckDB read function for a CUR location."""
+    pattern, fmt = _resolve_source(source)
+    quoted = pattern.replace("'", "''")
+
+    if fmt == "parquet":
+        return f"read_parquet('{quoted}', union_by_name=true, filename=true)"
     return (
-        f"read_csv('{pattern}', union_by_name=true, filename=true, "
+        f"read_csv('{quoted}', union_by_name=true, filename=true, "
         "header=true, sample_size=-1, all_varchar=true)"
     )
 
