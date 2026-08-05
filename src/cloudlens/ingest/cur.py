@@ -107,6 +107,14 @@ def _build_lines_view(store: Store, s: CurSchema) -> None:
         # Billing period is a timestamp in some exports, a string in others.
         return f"strftime(TRY_CAST({c} AS TIMESTAMP), '%Y-%m')"
 
+    # Tag columns are per-account, so they are projected into the view under
+    # their normalised keys ("tag:owner"). Downstream code never needs to know
+    # which dialect named them.
+    tag_selects = "".join(
+        f',\n            NULLIF(CAST("{column}" AS VARCHAR), \'\') AS "tag:{key}"'
+        for key, column in sorted(s.tag_columns.items())
+    )
+
     select = f"""
         CREATE OR REPLACE VIEW {LINES} AS
         SELECT
@@ -126,7 +134,7 @@ def _build_lines_view(store: Store, s: CurSchema) -> None:
             {s.num('usage_amount')}             AS usage_amount,
             {s.num('unblended_cost')}           AS unblended_cost,
             {schema.invoice_total_expr(s)}      AS billed_cost,
-            {schema.net_amortized_expr(s)}      AS net_amortized_cost
+            {schema.net_amortized_expr(s)}      AS net_amortized_cost{tag_selects}
         FROM {RAW}
     """
     store.sql(select)

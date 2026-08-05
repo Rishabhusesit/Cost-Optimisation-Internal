@@ -21,6 +21,15 @@ from pathlib import Path
 
 from cloudlens.schema import COLUMNS, Dialect
 
+# Tag columns are per-account and so are not in the fixed COLUMNS map.
+TAG_COLUMNS: dict[str, tuple[str, str]] = {
+    "tag_asg": (
+        "resourceTags/aws:autoscaling:groupName",
+        "resource_tags_aws_autoscaling_group_name",
+    ),
+    "tag_owner": ("resourceTags/user:Owner", "resource_tags_user_owner"),
+}
+
 # A flat 16% enterprise discount, applied to every net_* column.
 EDP_DISCOUNT = 0.16
 
@@ -55,6 +64,8 @@ def _row(
     ri_arn: str = "",
     ri_unused_upfront: float = 0.0,
     ri_unused_recurring: float = 0.0,
+    tag_asg: str = "",
+    tag_owner: str = "",
 ) -> dict:
     """One CUR line. net_* columns carry the EDP discount."""
     keep = 1.0 - EDP_DISCOUNT
@@ -87,6 +98,8 @@ def _row(
         "ri_net_unused_amort_upfront": ri_unused_upfront * keep,
         "ri_net_unused_recurring": ri_unused_recurring * keep,
         "pricing_term": "OnDemand" if line_item_type == "Usage" else "",
+        "tag_asg": tag_asg,
+        "tag_owner": tag_owner,
     }
 
 
@@ -170,6 +183,7 @@ def _monthly_rows(period: str) -> list[dict]:
             usage_amount=720.0,
             unblended=0.0,
             sp_effective=180.0,
+            tag_asg="legacy-batch",
         ),
         _row(
             period=period,
@@ -259,8 +273,9 @@ def generate(
         rows.extend(_period_rows(period))
 
     idx = 0 if dialect is Dialect.LEGACY else 1
+    names = {**COLUMNS, **TAG_COLUMNS}
     renamed = [
-        {COLUMNS[k][idx]: v for k, v in row.items() if k in COLUMNS} for row in rows
+        {names[k][idx]: v for k, v in row.items() if k in names} for row in rows
     ]
 
     con = duckdb.connect()

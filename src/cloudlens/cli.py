@@ -163,6 +163,83 @@ def _print_rate_card(
 
 
 @app.command()
+def attribute(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    repo: Path | None = typer.Option(
+        None, "--repo", help="Repo root. Without it, only tag-based rungs apply."
+    ),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    ask: int = typer.Option(5, "--ask", help="Unattributed resources to list"),
+):
+    """Work out who owns what, and report coverage per provenance rung."""
+    from cloudlens.model import inventory, provenance
+
+    with Store() as store:
+        with console.status("Reading CUR..."):
+            ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+            resources = inventory.build(store, ingested.schema)
+            coverage = provenance.attribute(
+                resources,
+                repo_root=repo,
+                unallocated_pool=inventory.unattributed_spend(store),
+            )
+
+    if repo is None:
+        console.print(
+            "\n[yellow]No repo given.[/yellow] Code is the only ownership source "
+            "that survives longer than CloudTrail's 90-day window — pass --repo "
+            "for materially better coverage."
+        )
+
+    pct = coverage.attributed_fraction * 100
+    colour = "green" if pct >= 80 else "yellow" if pct >= 50 else "red"
+    console.print(
+        f"\n[bold]Attribution[/bold]  [{colour}]{pct:.1f}%[/{colour}] of "
+        f"{_money(coverage.total_cost)} traced to an owner"
+    )
+
+    table = Table(title="Coverage by provenance rung", title_justify="left",
+                  header_style="bold")
+    table.add_column("Rung", justify="right")
+    table.add_column("Source")
+    table.add_column("Spend", justify="right")
+    table.add_column("Share", justify="right")
+
+    for rung, cost in coverage.by_rung().items():
+        table.add_row(
+            str(int(rung)),
+            rung.label,
+            _money(cost),
+            f"{cost / coverage.total_cost * 100:.1f}%",
+        )
+
+    unattributed_cost = sum(a.cost for a in coverage.unattributed)
+    if unattributed_cost:
+        table.add_row(
+            "—", "[red]no owner found[/red]", _money(unattributed_cost),
+            f"{unattributed_cost / coverage.total_cost * 100:.1f}%",
+        )
+    if coverage.unallocated_pool:
+        table.add_row(
+            "—",
+            "[dim]no resource id on the line item[/dim]",
+            _money(coverage.unallocated_pool),
+            f"{coverage.unallocated_pool / coverage.total_cost * 100:.1f}%",
+        )
+    console.print()
+    console.print(table)
+
+    pending = coverage.unattributed[:ask]
+    if pending:
+        console.print(
+            f"\n[bold]{len(coverage.unattributed)} resource(s) need a human.[/bold] "
+            "Everything we could infer is already filled in:"
+        )
+        for attribution in pending:
+            console.print(f"  • {provenance.question_for(attribution)}")
+
+
+@app.command()
 def demo(
     out: Path = typer.Option(
         Path(".cloudlens/demo"), "--out", help="Where to write the synthetic CUR"
@@ -174,10 +251,13 @@ def demo(
     implementations: Savings Plan covered usage, RI fees, and an enterprise
     discount that makes list pricing wrong.
     """
+    from cloudlens.fixtures import repo as repo_fixture
     from cloudlens.fixtures import synth
 
     path, truth = synth.generate(out)
+    repo_path = repo_fixture.generate(out / "repo")
     console.print(f"[dim]Synthetic CUR written to {path}[/dim]")
+    console.print(f"[dim]Synthetic IaC repo written to {repo_path}[/dim]")
 
     invoices = out / "invoices.json"
     invoices.write_text(json.dumps(truth.invoice_totals, indent=2))
@@ -185,6 +265,7 @@ def demo(
 
     scan(cur_path=str(path), invoices=invoices, s3_region="us-east-1",
          tolerance=reconcile.DEFAULT_TOLERANCE, top=15)
+    attribute(cur_path=str(path), repo=repo_path, s3_region="us-east-1", ask=5)
 
 
 if __name__ == "__main__":

@@ -11,7 +11,8 @@ that knows about either dialect.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import re
+from dataclasses import dataclass, field
 from enum import Enum
 
 
@@ -94,12 +95,32 @@ USAGE_LINE_ITEM_TYPES = (
 )
 
 
+# Tag columns are not fixed: the CUR carries one column per activated tag key.
+#   legacy:  resourceTags/user:Owner   resourceTags/aws:cloudformation:stack-name
+#   v2:      resource_tags_user_owner  resource_tags_aws_cloudformation_stack_name
+# AWS-generated tags (the aws: namespace) matter most — they are present even
+# when nobody has tagged anything by hand, so they carry provenance for free.
+TAG_PREFIXES = ("resourcetags/", "resource_tags_")
+AWS_TAG_MARKERS = ("resourcetags/aws:", "resource_tags_aws_")
+USER_TAG_MARKERS = ("resourcetags/user:", "resource_tags_user_")
+
+
 @dataclass(frozen=True)
 class CurSchema:
     """Resolved mapping from canonical name -> the column present in this CUR."""
 
     dialect: Dialect
     present: dict[str, str]
+    tag_columns: dict[str, str] = field(default_factory=dict)
+    """tag key (normalised, e.g. 'aws:cloudformation:stack-name') -> column name."""
+
+    @property
+    def aws_tags(self) -> dict[str, str]:
+        return {k: v for k, v in self.tag_columns.items() if k.startswith("aws:")}
+
+    @property
+    def user_tags(self) -> dict[str, str]:
+        return {k: v for k, v in self.tag_columns.items() if not k.startswith("aws:")}
 
     def col(self, canonical: str) -> str | None:
         """Quoted column expression, or None if the CUR lacks it."""
@@ -148,7 +169,59 @@ def detect(columns: list[str]) -> CurSchema:
         if actual:
             present[canonical] = actual
 
-    return CurSchema(dialect=dialect, present=present)
+    return CurSchema(
+        dialect=dialect, present=present, tag_columns=_detect_tags(columns)
+    )
+
+
+def _detect_tags(columns: list[str]) -> dict[str, str]:
+    """Find the per-tag-key columns and normalise their keys.
+
+    Both dialects are reduced to the same key form, so 'aws:cloudformation:
+    stack-name' means the same thing regardless of which CUR we were handed.
+    """
+    tags: dict[str, str] = {}
+    for col in columns:
+        low = col.lower()
+        if not low.startswith(TAG_PREFIXES):
+            continue
+
+        # Strip from the original column, not the lowered copy — camelCase must
+        # survive long enough to be split.
+        if low.startswith(AWS_TAG_MARKERS):
+            namespace, body = "aws:", _strip_tag_prefix(col, low, AWS_TAG_MARKERS)
+        elif low.startswith(USER_TAG_MARKERS):
+            namespace, body = "", _strip_tag_prefix(col, low, USER_TAG_MARKERS)
+        else:
+            continue
+
+        tags[namespace + _flatten(body)] = col
+    return tags
+
+
+def _strip_tag_prefix(col: str, low: str, markers: tuple[str, ...]) -> str:
+    for marker in markers:
+        if low.startswith(marker):
+            return col[len(marker) :]
+    return col
+
+
+_CAMEL_BOUNDARY = re.compile(r"(?<=[a-z0-9])(?=[A-Z])")
+
+
+def _flatten(key: str) -> str:
+    """Reduce a tag key to a dialect-independent form.
+
+    v2 flattens every separator to '_' and splits camelCase, so
+    'aws:autoscaling:groupName' arrives as 'resource_tags_aws_autoscaling_
+    group_name'. That transformation is lossy and irreversible, so we apply the
+    same reduction to both dialects: split camelCase, collapse every separator
+    to '-', lowercase. The same tag then compares equal either way.
+    """
+    out = _CAMEL_BOUNDARY.sub("-", key)
+    for sep in ("_", ":", "."):
+        out = out.replace(sep, "-")
+    return "-".join(part for part in out.lower().split("-") if part)
 
 
 def net_amortized_expr(s: CurSchema) -> str:
