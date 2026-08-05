@@ -1,0 +1,191 @@
+"""cloudlens CLI.
+
+Design constraint: the engine may be as complex as it needs to be, but what the
+user does must be one line.
+"""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+import typer
+from rich.console import Console
+from rich.table import Table
+
+from cloudlens.ingest import cur
+from cloudlens.model import ratecard, reconcile
+from cloudlens.store import Store
+
+app = typer.Typer(
+    add_completion=False,
+    help="Cost findings priced at your real negotiated rates, reconciled to your invoice.",
+)
+console = Console()
+
+
+def _money(x: float) -> str:
+    return f"${x:,.2f}"
+
+
+@app.command()
+def scan(
+    cur_path: str = typer.Option(
+        ..., "--cur", help="CUR location: local path, glob, or s3://bucket/prefix"
+    ),
+    invoices: Path | None = typer.Option(
+        None,
+        "--invoices",
+        help='JSON of actual invoice totals, e.g. {"2026-07": 12345.67}. '
+        "Without it we cannot reconcile, and we will say so.",
+    ),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    tolerance: float = typer.Option(
+        reconcile.DEFAULT_TOLERANCE, "--tolerance", help="Reconciliation tolerance"
+    ),
+    top: int = typer.Option(15, "--top", help="Rate card rows to display"),
+):
+    """Ingest a CUR, derive the real rate card, and reconcile to the invoice."""
+    with Store() as store:
+        with console.status("Reading CUR..."):
+            ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+
+        console.print(
+            f"\n[bold]CUR[/bold]  {ingested.row_count:,} line items · "
+            f"{len(ingested.billing_periods)} period(s) · "
+            f"dialect [cyan]{ingested.schema.dialect.value}[/cyan]"
+        )
+        if not ingested.schema.has_net_columns:
+            console.print(
+                "[yellow]No net_* columns present.[/yellow] No enterprise discount "
+                "is visible, so derived rates equal public pricing."
+            )
+
+        expected = json.loads(invoices.read_text()) if invoices else None
+        result = reconcile.reconcile(
+            store, expected_totals=expected, tolerance=tolerance
+        )
+        _print_reconciliation(result)
+
+        card = ratecard.derive(store)
+        discount = ratecard.effective_discount(store)
+        _print_rate_card(card, discount, result, top)
+
+
+def _print_reconciliation(result: reconcile.Reconciliation) -> None:
+    table = Table(title="Reconciliation", title_justify="left", header_style="bold")
+    table.add_column("Period")
+    table.add_column("Computed", justify="right")
+    table.add_column("Invoice", justify="right")
+    table.add_column("Delta", justify="right")
+    table.add_column("")
+
+    for p in result.periods:
+        verdict = p.verdict(result.tolerance)
+        mark = {
+            reconcile.Verdict.PASS: "[green]ties out[/green]",
+            reconcile.Verdict.FAIL: "[red]MISMATCH[/red]",
+            reconcile.Verdict.NO_REFERENCE: "[dim]no invoice given[/dim]",
+        }[verdict]
+        delta = (
+            f"{p.delta_fraction * 100:+.2f}%" if p.delta_fraction is not None else "—"
+        )
+        table.add_row(
+            p.billing_period,
+            _money(p.computed),
+            _money(p.expected) if p.expected is not None else "—",
+            delta,
+            mark,
+        )
+    console.print()
+    console.print(table)
+
+    if result.verdict is reconcile.Verdict.FAIL:
+        console.print(
+            "\n[bold red]Reconciliation gate: FAILED.[/bold red] "
+            "Publishing the discrepancy instead of savings figures.\n"
+            "Charge-type breakdown for the first failing period:"
+        )
+        for charge_type, amount in list(
+            result.failures[0].charge_type_breakdown.items()
+        )[:12]:
+            console.print(f"    {charge_type:<28} {_money(amount):>14}")
+    elif result.verdict is reconcile.Verdict.NO_REFERENCE:
+        console.print(
+            "\n[yellow]Not reconciled.[/yellow] Pass --invoices to verify totals "
+            "against the real bill. Until then, figures are unverified."
+        )
+    else:
+        console.print("\n[bold green]Reconciliation gate: PASSED.[/bold green]")
+
+
+def _print_rate_card(
+    card: ratecard.RateCard,
+    discount: float | None,
+    result: reconcile.Reconciliation,
+    top: int,
+) -> None:
+    console.print(
+        f"\n[bold]Rate card[/bold]  {len(card):,} rates derived from your own "
+        f"billing data ({len(card.measured):,} measured)"
+    )
+    if discount:
+        console.print(
+            f"[green]Observed discount off public pricing: "
+            f"{discount * 100:.1f}%[/green] — pricing findings at list price "
+            f"would overstate savings by roughly this much."
+        )
+
+    table = Table(header_style="bold")
+    table.add_column("Service")
+    table.add_column("Usage type")
+    table.add_column("Region")
+    table.add_column("Effective rate", justify="right")
+    table.add_column("Spend", justify="right")
+    table.add_column("Conf.")
+
+    for rate in card.rates[:top]:
+        table.add_row(
+            rate.product_code or "—",
+            (rate.usage_type or "—")[:34],
+            rate.region or "—",
+            f"${rate.effective_rate:,.6f}",
+            _money(rate.net_amortized_cost),
+            rate.confidence.value,
+        )
+    console.print(table)
+
+    if not result.figures_are_trustworthy:
+        console.print(
+            "\n[yellow]These rates are unverified[/yellow] — the reconciliation "
+            "gate did not pass. Treat every downstream figure as provisional."
+        )
+
+
+@app.command()
+def demo(
+    out: Path = typer.Option(
+        Path(".cloudlens/demo"), "--out", help="Where to write the synthetic CUR"
+    ),
+):
+    """Generate a synthetic CUR and scan it, with no AWS account required.
+
+    The fixture deliberately contains the line item types that break naive
+    implementations: Savings Plan covered usage, RI fees, and an enterprise
+    discount that makes list pricing wrong.
+    """
+    from cloudlens.fixtures import synth
+
+    path, truth = synth.generate(out)
+    console.print(f"[dim]Synthetic CUR written to {path}[/dim]")
+
+    invoices = out / "invoices.json"
+    invoices.write_text(json.dumps(truth.invoice_totals, indent=2))
+    console.print(f"[dim]Ground-truth invoice totals at {invoices}[/dim]")
+
+    scan(cur_path=str(path), invoices=invoices, s3_region="us-east-1",
+         tolerance=reconcile.DEFAULT_TOLERANCE, top=15)
+
+
+if __name__ == "__main__":
+    app()
