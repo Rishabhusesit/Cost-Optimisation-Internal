@@ -239,6 +239,68 @@ def attribute(
             console.print(f"  • {provenance.question_for(attribution)}")
 
 
+def _assemble(
+    store: Store, cur_path: str, repo: Path | None, invoices: Path | None,
+    s3_region: str, tolerance: float,
+):
+    """Run the full pipeline and return the report model."""
+    from cloudlens.model import inventory, provenance
+    from cloudlens.report import model as report_model
+
+    ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+    resources = inventory.build(store, ingested.schema)
+    coverage = provenance.attribute(
+        resources,
+        repo_root=repo,
+        unallocated_pool=inventory.unattributed_spend(store),
+    )
+    expected = json.loads(invoices.read_text()) if invoices else None
+
+    return report_model.build(
+        cur_source=cur_path,
+        cur_dialect=ingested.schema.dialect.value,
+        line_items=ingested.row_count,
+        billing_periods=ingested.billing_periods,
+        reconciliation=reconcile.reconcile(
+            store, expected_totals=expected, tolerance=tolerance
+        ),
+        rate_card=ratecard.derive(store),
+        coverage=coverage,
+        effective_discount=ratecard.effective_discount(store),
+        repo_root=str(repo) if repo else None,
+    )
+
+
+@app.command()
+def report(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    out: Path = typer.Option(Path("cloudlens-report.xlsx"), "--out"),
+    repo: Path | None = typer.Option(None, "--repo", help="Repo root"),
+    invoices: Path | None = typer.Option(None, "--invoices"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    tolerance: float = typer.Option(reconcile.DEFAULT_TOLERANCE, "--tolerance"),
+):
+    """Write the full report as a spreadsheet — the artifact that goes to finance."""
+    from cloudlens.report import xlsx
+
+    with Store() as store:
+        with console.status("Building report..."):
+            built = _assemble(store, cur_path, repo, invoices, s3_region, tolerance)
+            path = xlsx.write(built, out)
+
+    console.print(f"\n[bold]Report written[/bold]  {path}")
+    console.print(
+        f"  {_money(built.total_cost)} covered · "
+        f"{built.attributed_fraction * 100:.1f}% attributed · "
+        f"{len(built.coverage.unattributed)} open question(s)"
+    )
+    for caveat in built.caveats:
+        colour = {"blocking": "red", "warning": "yellow", "note": "dim"}[caveat.severity]
+        console.print(f"  [{colour}]{caveat.severity}:[/{colour}] {caveat.message}")
+    if not built.caveats:
+        console.print("  [green]No caveats — reconciled, rates measured, code read.[/green]")
+
+
 @app.command()
 def demo(
     out: Path = typer.Option(
