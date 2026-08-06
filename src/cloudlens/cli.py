@@ -373,6 +373,15 @@ def _assemble(
         attributions=coverage.attributions,
         months=max(len(ingested.billing_periods), 1),
     )
+    if repo is not None:
+        # AI cost defects are source facts, not billing facts, so they need the
+        # repo rather than the CUR — and they carry no saving figure (see
+        # analyze/ai.py). Contextualised by observed inference spend.
+        from cloudlens.analyze import ai
+
+        findings += ai.to_findings(
+            ai.scan(repo), monthly_llm_spend=ai.llm_spend(store)
+        )
     expected = json.loads(invoices.read_text()) if invoices else None
 
     return report_model.build(
@@ -463,6 +472,57 @@ def _print_findings(built, *, top: int, detail: bool) -> None:
             console.print(f"  [yellow]Blast radius:[/yellow] {finding.blast_radius}")
             console.print(f"  [yellow]Rollback:[/yellow] {finding.rollback}")
             console.print(f"  [red]If we are wrong:[/red] {finding.failure_statement}")
+
+
+@app.command()
+def aiscan(
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+    cur_path: str | None = typer.Option(None, "--cur", help="CUR, to show exposure"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """Find AI and LLM cost defects in source code. No model involved."""
+    from cloudlens.analyze import ai
+
+    issues = ai.scan(repo)
+    spend = 0.0
+    if cur_path:
+        with Store() as store:
+            cur.ingest(store, cur_path, s3_region=s3_region)
+            spend = ai.llm_spend(store)
+
+    if not issues:
+        console.print("\n[green]No AI cost defects found.[/green]")
+        return
+
+    console.print(
+        f"\n[bold]{len(issues)} AI cost defect(s)[/bold]"
+        + (f" · ${spend:,.2f}/month of inference spend exposed" if spend else "")
+    )
+    console.print(
+        "[dim]These carry no savings figure: the exposure from an unbounded "
+        "loop is unbounded by definition.[/dim]\n"
+    )
+
+    table = Table(header_style="bold")
+    table.add_column("Risk")
+    table.add_column("Defect", max_width=46)
+    table.add_column("Where")
+    for issue in sorted(issues, key=lambda i: -i.risk.rank):
+        colour = {"high": "red", "medium": "yellow", "low": "dim"}[issue.risk.value]
+        table.add_row(
+            f"[{colour}]{issue.risk.value}[/{colour}]",
+            issue.title,
+            f"{issue.file}:{issue.line}",
+        )
+    console.print(table)
+
+    for issue in sorted(issues, key=lambda i: -i.risk.rank)[:3]:
+        console.print(f"\n[bold]{issue.file}:{issue.line}[/bold] — {issue.title}")
+        console.print(f"  [dim]{issue.best_practice}[/dim]")
+        for item in issue.evidence:
+            console.print(f"    · {item}")
+        console.print(f"  [cyan]Fix:[/cyan] {issue.fix}")
+        console.print(f"  [red]If we are wrong:[/red] {issue.failure_statement}")
 
 
 @app.command()
