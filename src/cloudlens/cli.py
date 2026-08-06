@@ -466,6 +466,53 @@ def _print_findings(built, *, top: int, detail: bool) -> None:
 
 
 @app.command()
+def ci(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    plan_path: Path = typer.Option(
+        ..., "--plan", help="terraform show -json tfplan > plan.json"
+    ),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+    invoices: Path | None = typer.Option(None, "--invoices"),
+    out: Path | None = typer.Option(None, "--out", help="Write the comment here"),
+    max_increase: float | None = typer.Option(
+        None, "--max-monthly-increase", help="Fail the build above this delta"
+    ),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """Price a Terraform plan at your real rates and comment on the PR."""
+    from cloudlens.ci import comment, plan as ci_plan, price
+
+    with Store() as store:
+        with console.status("Pricing the plan..."):
+            built = _assemble(
+                store, cur_path, repo, invoices, s3_region,
+                reconcile.DEFAULT_TOLERANCE,
+            )
+            parsed = ci_plan.locate(ci_plan.parse(plan_path), repo)
+            estimate = price.estimate(parsed.priced_changes, built.rate_card)
+
+    related = comment.related_findings(built.findings, parsed.touched_files)
+    verdict = comment.decide(estimate, max_monthly_increase=max_increase)
+    body = comment.render(
+        estimate,
+        related,
+        discount=built.effective_discount,
+        reconciled=built.figures_are_trustworthy,
+        verdict=verdict,
+    )
+
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(body)
+        console.print(f"Comment written to {out}")
+    else:
+        console.print(body)
+
+    if not verdict.passed:
+        raise typer.Exit(1)
+
+
+@app.command()
 def report(
     cur_path: str = typer.Option(..., "--cur", help="CUR location"),
     out: Path = typer.Option(Path("cloudlens-report.xlsx"), "--out"),

@@ -157,3 +157,71 @@ def _git_history(root: Path) -> None:
         subprocess.run(
             step, cwd=root, env=env, capture_output=True, text=True, check=False
         )
+
+
+# A Terraform plan adding capacity to the orders module — the input to the PR
+# integration. Deliberately mixes the priceable with the unpriceable, because a
+# real plan does: one instance we have rates for, one instance type this account
+# has never run, and a resource type we have no cost model for at all.
+PLAN = {
+    "format_version": "1.2",
+    "terraform_version": "1.9.5",
+    "resource_changes": [
+        {
+            "address": "aws_instance.orders_worker",
+            "type": "aws_instance",
+            "name": "orders_worker",
+            "change": {
+                "actions": ["update"],
+                "before": {"instance_type": "m5.xlarge"},
+                "after": {"instance_type": "c5.2xlarge"},
+            },
+        },
+        {
+            "address": "aws_ebs_volume.orders_data",
+            "type": "aws_ebs_volume",
+            "name": "orders_data",
+            "change": {
+                "actions": ["create"],
+                "before": None,
+                "after": {"size": 500, "type": "gp2"},
+            },
+        },
+        {
+            # An instance type this account has never run: unpriceable, and we
+            # say so rather than reaching for a public price list.
+            "address": "aws_instance.gpu_trainer",
+            "type": "aws_instance",
+            "name": "gpu_trainer",
+            "change": {
+                "actions": ["create"],
+                "before": None,
+                "after": {"instance_type": "p4d.24xlarge"},
+            },
+        },
+        {
+            # No cost model for this resource type at all.
+            "address": "aws_security_group.orders",
+            "type": "aws_security_group",
+            "name": "orders",
+            "change": {"actions": ["create"], "before": None, "after": {}},
+        },
+        {
+            "address": "aws_nat_gateway.orders_egress",
+            "type": "aws_nat_gateway",
+            "name": "orders_egress",
+            "change": {
+                "actions": ["delete"],
+                "before": {"allocation_id": "eipalloc-0nat", "subnet_id": "subnet-0abc"},
+                "after": None,
+            },
+        },
+    ],
+}
+
+
+def write_plan(root: str | Path) -> Path:
+    """Write the plan JSON alongside the repo."""
+    path = Path(root) / "tfplan.json"
+    path.write_text(json.dumps(PLAN, indent=2))
+    return path
