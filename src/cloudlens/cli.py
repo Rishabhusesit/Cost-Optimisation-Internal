@@ -354,7 +354,7 @@ def tagplan(
 
 def _assemble(
     store: Store, cur_path: str, repo: Path | None, invoices: Path | None,
-    s3_region: str, tolerance: float,
+    s3_region: str, tolerance: float, flow_path: str | None = None,
 ):
     """Run the full pipeline and return the report model."""
     from cloudlens.analyze import engine
@@ -382,6 +382,24 @@ def _assemble(
         findings += ai.to_findings(
             ai.scan(repo), monthly_llm_spend=ai.llm_spend(store)
         )
+
+    if flow_path is not None:
+        from cloudlens.analyze import edges
+        from cloudlens.ingest import flowlogs
+
+        logs = flowlogs.ingest(store, flow_path)
+        if logs.supports_service_edges:
+            findings += edges.analyze(
+                store, logs,
+                attributions=coverage.attributions,
+                months=max(len(ingested.billing_periods), 1),
+            )
+        else:
+            console.print(
+                "[yellow]Flow logs are missing "
+                f"{', '.join(logs.missing_fields)}.[/yellow] Edge costs cannot "
+                "be computed — these fields are opt-in when the log is created."
+            )
     expected = json.loads(invoices.read_text()) if invoices else None
 
     return report_model.build(
@@ -408,13 +426,16 @@ def findings(
     s3_region: str = typer.Option("us-east-1", "--s3-region"),
     top: int = typer.Option(10, "--top"),
     detail: bool = typer.Option(False, "--detail", help="Show evidence and risk"),
+    flow_logs: str | None = typer.Option(
+        None, "--flow-logs", help="VPC flow logs: path, glob, or s3://"
+    ),
 ):
     """Find waste, priced at your real rates and citing AWS best practices."""
     with Store() as store:
         with console.status("Analysing..."):
             built = _assemble(
                 store, cur_path, repo, invoices, s3_region,
-                reconcile.DEFAULT_TOLERANCE,
+                reconcile.DEFAULT_TOLERANCE, flow_logs,
             )
     _print_findings(built, top=top, detail=detail)
 
@@ -580,13 +601,18 @@ def report(
     invoices: Path | None = typer.Option(None, "--invoices"),
     s3_region: str = typer.Option("us-east-1", "--s3-region"),
     tolerance: float = typer.Option(reconcile.DEFAULT_TOLERANCE, "--tolerance"),
+    flow_logs: str | None = typer.Option(
+        None, "--flow-logs", help="VPC flow logs: path, glob, or s3://"
+    ),
 ):
     """Write the full report as a spreadsheet — the artifact that goes to finance."""
     from cloudlens.report import xlsx
 
     with Store() as store:
         with console.status("Building report..."):
-            built = _assemble(store, cur_path, repo, invoices, s3_region, tolerance)
+            built = _assemble(
+                store, cur_path, repo, invoices, s3_region, tolerance, flow_logs
+            )
             path = xlsx.write(built, out)
 
     console.print(f"\n[bold]Report written[/bold]  {path}")
@@ -615,11 +641,13 @@ def demo(
     implementations: Savings Plan covered usage, RI fees, and an enterprise
     discount that makes list pricing wrong.
     """
+    from cloudlens.fixtures import aiapp, flows
     from cloudlens.fixtures import repo as repo_fixture
     from cloudlens.fixtures import synth
 
     path, truth = synth.generate(out)
     repo_path = repo_fixture.generate(out / "repo")
+    aiapp.generate(repo_path)
     console.print(f"[dim]Synthetic CUR written to {path}[/dim]")
     console.print(f"[dim]Synthetic IaC repo written to {repo_path}[/dim]")
 
@@ -630,8 +658,11 @@ def demo(
     scan(cur_path=str(path), invoices=invoices, s3_region="us-east-1",
          tolerance=reconcile.DEFAULT_TOLERANCE, top=15)
     attribute(cur_path=str(path), repo=repo_path, s3_region="us-east-1", ask=5)
+    flow_path = flows.generate_text(out / "flow" / "logs.gz")
+    console.print(f"[dim]Synthetic VPC flow logs written to {flow_path}[/dim]")
     findings(cur_path=str(path), repo=repo_path, invoices=invoices,
-             s3_region="us-east-1", top=10, detail=False)
+             s3_region="us-east-1", top=10, detail=False,
+             flow_logs=str(flow_path))
 
 
 if __name__ == "__main__":
