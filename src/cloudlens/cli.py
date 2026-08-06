@@ -547,6 +547,65 @@ def aiscan(
 
 
 @app.command()
+def fix(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+    finding_id: str | None = typer.Option(
+        None, "--id", help="One finding. Omit for every fixable finding."
+    ),
+    invoices: Path | None = typer.Option(None, "--invoices"),
+    flow_logs: str | None = typer.Option(None, "--flow-logs"),
+    write: bool = typer.Option(
+        False, "--write", help="Edit files in place. Review with git diff."
+    ),
+    out: Path | None = typer.Option(None, "--out", help="Write the plan here"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """Turn findings into changes you can merge. Never touches AWS."""
+    from cloudlens.fix import patch as fixer
+
+    with Store() as store:
+        with console.status("Building fixes..."):
+            built = _assemble(
+                store, cur_path, repo, invoices, s3_region,
+                reconcile.DEFAULT_TOLERANCE, flow_logs,
+            )
+
+    selected = [f for f in built.findings if finding_id in (None, f.id)]
+    if not selected:
+        console.print(f"\n[red]No finding with id {finding_id!r}.[/red]")
+        raise typer.Exit(1)
+
+    patches = [
+        fixer.build(f, f.detail.get("_patch"), repo_root=repo) for f in selected
+    ]
+    rendered = fixer.render(patches)
+
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(rendered)
+        console.print(f"Fix plan written to {out}")
+    else:
+        console.print(rendered)
+
+    if not write:
+        applicable = [p for p in patches if p.kind == "diff"]
+        if applicable:
+            console.print(
+                f"\n[dim]{len(applicable)} change(s) not applied. "
+                "Re-run with --write to edit the files, then review with "
+                "git diff.[/dim]"
+            )
+        return
+
+    written = [p for p in patches if fixer.apply(p, repo_root=repo)]
+    console.print(
+        f"\n[bold]{len(written)} file edit(s) written.[/bold] "
+        "Nothing was applied to AWS — review with [cyan]git diff[/cyan] and commit."
+    )
+
+
+@app.command()
 def ci(
     cur_path: str = typer.Option(..., "--cur", help="CUR location"),
     plan_path: Path = typer.Option(

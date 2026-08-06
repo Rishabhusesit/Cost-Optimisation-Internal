@@ -32,6 +32,7 @@ evidence = [
     "An Elastic IP is only charged while it is *not* attached to a running instance",
 ]
 fix = "Release the address, or attach it to the instance it was reserved for."
+patch = { kind = "command", command = "aws ec2 release-address --allocation-id {resource_id}" }
 blast_radius = "Anything hard-coded to this IP loses it permanently — released addresses are not recoverable."
 rollback = "None. Allocation is instant but you will receive a different address."
 failure_statement = "If this address is reserved for a planned cutover or allow-listed by a third party, releasing it breaks that integration."
@@ -66,6 +67,7 @@ evidence = [
     "Saving assumes the published gp2/gp3 ratio, not a rate observed in this account",
 ]
 fix = "Modify the volume type to gp3. The change is in-place and needs no downtime."
+patch = { kind = "attribute", attribute = "type", from = "gp2", to = "gp3" }
 blast_radius = "None for storage. Volumes relying on gp2 burst credits above 3,000 IOPS need provisioned IOPS set explicitly."
 rollback = "Modify the volume back to gp2. Also in-place."
 failure_statement = "If this volume depends on gp2 burst behaviour beyond gp3's baseline, throughput drops until IOPS are provisioned."

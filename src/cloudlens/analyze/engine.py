@@ -53,6 +53,7 @@ class Rule:
     best_practice: str | None = None
     evidence: list[str] = field(default_factory=list)
     enabled: bool = True
+    patch: dict | None = None
 
     @classmethod
     def from_dict(cls, data: dict, *, source: Path) -> "Rule":
@@ -82,6 +83,7 @@ class Rule:
             best_practice=data.get("best_practice"),
             evidence=list(data.get("evidence", [])),
             enabled=data.get("enabled", True),
+            patch=data.get("patch"),
         )
 
 
@@ -190,7 +192,7 @@ def _run_rule(
                 team=attribution.team if attribution else None,
                 code_path=attribution.code_path if attribution else None,
                 code_line=attribution.code_line if attribution else None,
-                detail=values,
+                detail={**values, "_patch": rule.patch} if rule.patch else values,
             )
         )
     return findings
