@@ -48,10 +48,25 @@ def check(
                 total for _, total, complete in _complete_periods(store) if complete
             ) / max(len(_complete_periods(store)), 1)
 
+    # Some findings carry no dollar figure on purpose — an account-wide verdict
+    # would double-count the per-service findings beneath it. Filtering on
+    # saving alone hid the single most important conclusion, so headlines are
+    # surfaced first and separately.
+    headlines = [
+        f for f in built.findings
+        if f.monthly_saving == 0 and f.risk.value == "high"
+    ]
     findings = [f for f in built.findings if f.monthly_saving > 0]
     total = sum(f.monthly_saving for f in findings)
 
     console.print(f"\n[bold]About {_money(spend)} a month.[/bold]")
+
+    for headline in headlines:
+        console.print(f"\n[bold red]{headline.title}.[/bold red]")
+        for item in headline.evidence[:1]:
+            console.print(f"  {item}")
+        console.print(f"  [bold]{headline.fix}[/bold]")
+        console.print(f"  [dim]{headline.failure_statement}[/dim]")
 
     if not findings:
         console.print("Nothing obviously wasteful found.")
@@ -472,6 +487,24 @@ def _assemble(
         findings += ai.to_findings(
             ai.scan(repo), monthly_llm_spend=ai.llm_spend(store)
         )
+
+    # The bill says what you are provisioned for. Only CloudWatch says whether
+    # anything used it, and those come apart badly on a dormant account.
+    from cloudlens.analyze import dormant as dormant_analysis
+    from cloudlens.collect import activity as activity_collect
+
+    services = [
+        row[0] for row in store.rows(
+            f"SELECT DISTINCT product_code FROM cur_lines "
+            "WHERE product_code IS NOT NULL AND product_code <> ''"
+        )
+    ]
+    activities = activity_collect.probe(services, profile=profile)
+    dormant_findings, dormancy = dormant_analysis.analyse(
+        store, activities,
+        months=max(len(_complete_periods(store)), 1),
+    )
+    findings += dormant_findings
 
     # Free Tier allowances are not in the bill, so a small charge sitting just
     # over one is invisible without them. Free to fetch, and skipped silently

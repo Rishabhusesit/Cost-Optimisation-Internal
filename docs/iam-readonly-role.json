@@ -23,6 +23,23 @@
       "Resource": "*"
     },
     {
+      "Sid": "IsAnythingActuallyUsingThis",
+      "Effect": "Allow",
+      "Action": [
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:ListMetrics"
+      ],
+      "Resource": "*"
+    },
+    {
+      "Sid": "FreeTierAllowancesAreNotInTheBill",
+      "Effect": "Allow",
+      "Action": [
+        "freetier:GetFreeTierUsage"
+      ],
+      "Resource": "*"
+    },
+    {
       "Sid": "OwnershipForRecentlyCreatedResourcesOnly",
       "Effect": "Allow",
       "Action": [
@@ -36,6 +53,9 @@
       "NotAction": [
         "s3:GetObject",
         "s3:ListBucket",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:ListMetrics",
+        "freetier:GetFreeTierUsage",
         "ce:GetCostAndUsage",
         "ce:GetCostAndUsageWithResources",
         "cloudtrail:LookupEvents",

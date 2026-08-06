@@ -1,0 +1,196 @@
+"""Spend on services nothing is using.
+
+The bill cannot tell you this. Every finding derived from billing data alone
+answers "is this configured wastefully" — a smaller instance, a cheaper storage
+class, a free allowance you spilled past. All of them assume the thing is
+wanted.
+
+This asks the prior question. If nothing has requested, read, written or
+connected to a service in a month, its configuration is beside the point and
+the entire charge is the finding.
+
+When enough of an account answers zero, the finding stops being per-service and
+becomes one sentence about the account, because that is the decision actually
+in front of someone: not "tune this" but "does any of this need to exist".
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+
+from cloudlens.analyze.findings import Confidence, Finding, Risk, WasteClass
+from cloudlens.collect.activity import Activity
+from cloudlens.ingest.cur import LINES
+from cloudlens.store import Store
+
+# Above this share of measurable spend showing no activity, the honest report
+# is about the account rather than about each service in turn.
+DORMANT_ACCOUNT_THRESHOLD = 0.60
+
+
+@dataclass(frozen=True)
+class Verdict:
+    dormant_spend: float
+    measured_spend: float
+    total_spend: float
+    idle_services: list[str]
+
+    @property
+    def dormant_fraction(self) -> float:
+        return self.dormant_spend / self.measured_spend if self.measured_spend else 0.0
+
+    @property
+    def measurable_fraction(self) -> float:
+        """How much of the bill we could check at all.
+
+        Reported alongside the dormant share, because "100% of measurable
+        spend" over a tiny denominator reads far stronger than it is.
+        """
+        return self.measured_spend / self.total_spend if self.total_spend else 0.0
+
+    @property
+    def account_looks_dormant(self) -> bool:
+        return self.dormant_fraction >= DORMANT_ACCOUNT_THRESHOLD
+
+
+def analyse(
+    store: Store,
+    activities: list[Activity],
+    *,
+    months: int = 1,
+    min_saving: float = 0.50,
+) -> tuple[list[Finding], Verdict]:
+    idle = [a for a in activities if a.measured and a.idle]
+    measured = [a for a in activities if a.measured]
+
+    spend = _spend_by_service(store, months)
+    dormant_spend = sum(spend.get(a.service, 0.0) for a in idle)
+    measured_spend = sum(spend.get(a.service, 0.0) for a in measured)
+
+    verdict = Verdict(
+        dormant_spend=dormant_spend,
+        measured_spend=measured_spend,
+        total_spend=sum(spend.values()),
+        idle_services=[a.service for a in idle],
+    )
+
+    findings = []
+    for index, activity in enumerate(
+        sorted(idle, key=lambda a: -spend.get(a.service, 0.0)), start=1
+    ):
+        cost = spend.get(activity.service, 0.0)
+        if cost < min_saving:
+            continue
+
+        findings.append(
+            Finding(
+                id=f"dormant-{index:03d}",
+                rule_id="service-with-no-activity",
+                title=f"{activity.service} is billed but nothing is using it",
+                waste_class=WasteClass.IDLE,
+                monthly_saving=cost,
+                confidence=Confidence.MEASURED,
+                risk=Risk.HIGH,
+                evidence=[
+                    f"{activity.metric} over the last {activity.window_days} days: "
+                    f"zero",
+                    f"${cost:,.2f}/month is billed for capacity that did no work",
+                    "This is measured from CloudWatch, not inferred from the "
+                    "bill — the bill alone cannot distinguish a busy service "
+                    "from a dormant one",
+                ],
+                blast_radius=(
+                    "Removing the service removes the capability. If something "
+                    "depends on it that has simply not run yet, it will fail "
+                    "the next time it does."
+                ),
+                rollback=(
+                    "Redeploy. How long that takes depends entirely on whether "
+                    "the configuration is in code."
+                ),
+                failure_statement=(
+                    "Zero activity over a month is strong evidence, not proof. "
+                    "Seasonal work, disaster-recovery standby and anything "
+                    "triggered by an event that has not happened all look "
+                    "identical to abandonment from here."
+                ),
+                fix=(
+                    f"Confirm nothing depends on {activity.service}, then delete "
+                    "it. If it is needed but only occasionally, move it to "
+                    "something that costs nothing at rest."
+                ),
+                resource_id=activity.service,
+                lens="AWS Well-Architected Framework",
+                best_practice="COST04-BP02",
+                detail={
+                    "service": activity.service,
+                    "metric": activity.metric,
+                    "window_days": activity.window_days,
+                },
+            )
+        )
+
+    if verdict.account_looks_dormant and len(idle) >= 2:
+        findings.insert(0, _account_finding(verdict, activities))
+
+    return findings, verdict
+
+
+def _account_finding(verdict: Verdict, activities: list[Activity]) -> Finding:
+    """One sentence about the account, because that is the real decision."""
+    lines = [a.describe() for a in activities if a.measured]
+
+    return Finding(
+        id="dormant-account-001",
+        rule_id="account-appears-dormant",
+        title="Nothing we can measure in this account is being used",
+        waste_class=WasteClass.INTENT,
+        # Not summed with the per-service findings; this is the same money
+        # described at a different altitude, and adding both would double-count.
+        monthly_saving=0.0,
+        confidence=Confidence.MEASURED,
+        risk=Risk.HIGH,
+        evidence=[
+            f"Every service we could check recorded no activity at all in the "
+            f"last 30 days — {verdict.dormant_fraction * 100:.0f}% of the "
+            f"${verdict.measured_spend:,.2f}/month we can measure",
+            f"We could only measure ${verdict.measured_spend:,.2f} of the "
+            f"${verdict.total_spend:,.2f}/month bill "
+            f"({verdict.measurable_fraction * 100:.0f}%); the rest is services "
+            "with no single metric that means 'somebody used this'",
+            *lines,
+            "The individual findings below describe how to tune this account. "
+            "The question this raises is whether it should exist.",
+        ],
+        blast_radius=(
+            "Closing or emptying an account is not reversible in the way a "
+            "configuration change is."
+        ),
+        rollback="Rebuild from infrastructure code, if it exists.",
+        failure_statement=(
+            "An account can be idle and still be needed — a staging environment "
+            "between releases, a disaster-recovery target, something waiting on "
+            "a launch. Zero activity says nobody used it, not that nobody will."
+        ),
+        fix=(
+            "Establish who owns this account and what it is for. If the answer "
+            "is 'nothing any more', deleting it saves the whole bill rather "
+            "than the fraction the individual findings add up to."
+        ),
+        lens="AWS Well-Architected Framework",
+        best_practice="COST02-BP05",
+        detail={"dormant_fraction": verdict.dormant_fraction},
+    )
+
+
+def _spend_by_service(store: Store, months: int) -> dict[str, float]:
+    rows = store.rows(
+        f"""
+        SELECT product_code, SUM(net_amortized_cost)
+        FROM {LINES}
+        WHERE product_code IS NOT NULL AND product_code <> ''
+        GROUP BY 1
+        """
+    )
+    divisor = max(months, 1)
+    return {name: (total or 0.0) / divisor for name, total in rows}
