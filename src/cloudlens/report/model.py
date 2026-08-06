@@ -14,6 +14,7 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
 
+from cloudlens.analyze.findings import Finding, bounds, by_class, expected_value
 from cloudlens.model.provenance import Coverage, Rung, question_for
 from cloudlens.model.ratecard import RateCard
 from cloudlens.model.reconcile import Reconciliation, Verdict
@@ -39,7 +40,22 @@ class Report:
     coverage: Coverage
     effective_discount: float | None
     repo_root: str | None
+    findings: list[Finding] = field(default_factory=list)
     caveats: list[Caveat] = field(default_factory=list)
+
+    # --- savings ------------------------------------------------------
+
+    @property
+    def expected_monthly_saving(self) -> float:
+        """Confidence-weighted, not the optimistic sum every vendor quotes."""
+        return expected_value(self.findings)
+
+    @property
+    def saving_bounds(self) -> tuple[float, float]:
+        return bounds(self.findings)
+
+    def savings_by_class(self):
+        return by_class(self.findings)
 
     # --- headline numbers ---------------------------------------------
 
@@ -178,7 +194,9 @@ def build(
     coverage: Coverage,
     effective_discount: float | None,
     repo_root: str | None,
+    findings: list[Finding] | None = None,
 ) -> Report:
+    findings = findings or []
     caveats: list[Caveat] = []
 
     if reconciliation.verdict is Verdict.FAIL:
@@ -227,6 +245,16 @@ def build(
             )
         )
 
+    if findings and reconciliation.verdict is not Verdict.PASS:
+        caveats.append(
+            Caveat(
+                "blocking",
+                f"{len(findings)} finding(s) are priced against rates that have "
+                "not been reconciled to a real invoice. Treat every saving "
+                "figure below as provisional.",
+            )
+        )
+
     return Report(
         generated_at=datetime.now(timezone.utc),
         cur_source=cur_source,
@@ -238,5 +266,6 @@ def build(
         coverage=coverage,
         effective_discount=effective_discount,
         repo_root=repo_root,
+        findings=findings,
         caveats=caveats,
     )

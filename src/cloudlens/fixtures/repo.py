@@ -4,8 +4,11 @@ Deliberately imperfect, because real estates are:
 
   i-0aaa1111  declared in Terraform, owned via CODEOWNERS   -> rung 1
   db-prod-1   declared in Terraform, different team          -> rung 1
-  i-0bbb2222  NOT in code — click-ops, but carries an ASG tag -> rung 3
-  s3 bucket   NOT in code, no useful tags                     -> unattributed
+  vol-0gp2..  declared in Terraform (a gp2 volume to migrate)  -> rung 1
+  nat-0idle.. declared in Terraform (an idle NAT gateway)       -> rung 1
+  i-0bbb2222  NOT in code — click-ops, but carries an ASG tag   -> rung 3
+  eipalloc-.. NOT in code — an orphaned Elastic IP              -> unattributed
+  s3 bucket   NOT in code, no useful tags                       -> unattributed
 
 The last two exist so the residual is exercised: "resources resolving to
 nothing" is a product feature, not a gap, and the coverage report has to be
@@ -32,6 +35,17 @@ resource "aws_instance" "orders_worker" {
 
 resource "aws_security_group" "orders" {
   name = "orders-sg"
+}
+
+resource "aws_ebs_volume" "orders_data" {
+  availability_zone = "us-east-1a"
+  size              = 500
+  type              = "gp2"
+}
+
+resource "aws_nat_gateway" "orders_egress" {
+  allocation_id = "eipalloc-0nat"
+  subnet_id     = "subnet-0abc"
 }
 '''
 
@@ -82,6 +96,18 @@ STATE = {
                     }
                 }
             ],
+        },
+        {
+            "mode": "managed",
+            "type": "aws_ebs_volume",
+            "name": "orders_data",
+            "instances": [{"attributes": {"id": "vol-0gp2legacy", "type": "gp2"}}],
+        },
+        {
+            "mode": "managed",
+            "type": "aws_nat_gateway",
+            "name": "orders_egress",
+            "instances": [{"attributes": {"id": "nat-0idle99"}}],
         },
         {
             # A data source must never be treated as a billable resource.

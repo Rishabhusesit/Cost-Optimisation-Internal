@@ -1,0 +1,182 @@
+# Lifecycle and orphaned-resource rules.
+#
+# Every rule here is derivable from the CUR alone — no describe calls, no
+# enabled services, no extra permissions. That matters because it means the
+# first run finds real money on an account where nothing has been set up.
+#
+# Savings are summed from net_amortized_cost, so they are already priced at the
+# customer's own negotiated rate rather than list price.
+
+[[rule]]
+id = "idle-elastic-ip"
+title = "Elastic IP allocated but not attached to anything"
+waste_class = "orphaned"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST04-BP02"
+confidence = "measured"
+risk = "low"
+detect = """
+SELECT
+    resource_id,
+    MAX(region)               AS region,
+    SUM(net_amortized_cost)   AS saving,
+    SUM(usage_amount)         AS idle_hours
+FROM cur_lines
+WHERE usage_type LIKE '%ElasticIP:IdleAddress%'
+  AND net_amortized_cost > 0
+GROUP BY resource_id
+ORDER BY saving DESC
+"""
+evidence = [
+    "AWS billed {idle_hours:,.0f} idle-address hours — the usage type is literally named IdleAddress",
+    "An Elastic IP is only charged while it is *not* attached to a running instance",
+]
+fix = "Release the address, or attach it to the instance it was reserved for."
+blast_radius = "Anything hard-coded to this IP loses it permanently — released addresses are not recoverable."
+rollback = "None. Allocation is instant but you will receive a different address."
+failure_statement = "If this address is reserved for a planned cutover or allow-listed by a third party, releasing it breaks that integration."
+
+[[rule]]
+id = "gp2-to-gp3"
+title = "EBS gp2 volumes still on the older generation"
+waste_class = "price"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST05-BP04"
+confidence = "derived"
+risk = "low"
+# gp3 lists at 20% below gp2 for storage, and the conversion is in-place with
+# no downtime. Marked "derived" rather than "measured" because the saving rests
+# on that published ratio, not on a rate observed in this account.
+detect = """
+SELECT
+    resource_id,
+    MAX(region)                     AS region,
+    SUM(net_amortized_cost) * 0.20  AS saving,
+    SUM(net_amortized_cost)         AS current_cost,
+    SUM(usage_amount)               AS gb_months
+FROM cur_lines
+WHERE usage_type LIKE '%EBS:VolumeUsage.gp2%'
+  AND net_amortized_cost > 0
+GROUP BY resource_id
+ORDER BY saving DESC
+"""
+evidence = [
+    "{gb_months:,.1f} GB-months billed as gp2, costing ${current_cost:,.2f} at your effective rate",
+    "gp3 is priced 20% below gp2 for storage and includes 3,000 IOPS at no charge",
+    "Saving assumes the published gp2/gp3 ratio, not a rate observed in this account",
+]
+fix = "Modify the volume type to gp3. The change is in-place and needs no downtime."
+blast_radius = "None for storage. Volumes relying on gp2 burst credits above 3,000 IOPS need provisioned IOPS set explicitly."
+rollback = "Modify the volume back to gp2. Also in-place."
+failure_statement = "If this volume depends on gp2 burst behaviour beyond gp3's baseline, throughput drops until IOPS are provisioned."
+
+[[rule]]
+id = "idle-nat-gateway"
+title = "NAT Gateway billed by the hour but processing almost no traffic"
+waste_class = "idle"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST04-BP03"
+confidence = "measured"
+risk = "medium"
+# Hours and bytes are separate usage types on the same resource, so an idle
+# gateway is visible in the CUR alone: hours billed, no bytes processed.
+detect = """
+SELECT
+    resource_id,
+    MAX(region) AS region,
+    SUM(CASE WHEN usage_type LIKE '%NatGateway-Hours%'
+             THEN net_amortized_cost ELSE 0 END) AS saving,
+    SUM(CASE WHEN usage_type LIKE '%NatGateway-Hours%'
+             THEN usage_amount ELSE 0 END)       AS hours,
+    SUM(CASE WHEN usage_type LIKE '%NatGateway-Bytes%'
+             THEN usage_amount ELSE 0 END)       AS gb_processed
+FROM cur_lines
+WHERE usage_type LIKE '%NatGateway%'
+GROUP BY resource_id
+HAVING SUM(CASE WHEN usage_type LIKE '%NatGateway-Hours%'
+                THEN usage_amount ELSE 0 END) > 0
+   AND SUM(CASE WHEN usage_type LIKE '%NatGateway-Bytes%'
+                THEN usage_amount ELSE 0 END) < 1.0
+ORDER BY saving DESC
+"""
+evidence = [
+    "{hours:,.0f} gateway-hours billed but only {gb_processed:,.3f} GB processed",
+    "A NAT Gateway costs its hourly rate whether or not anything routes through it",
+]
+fix = "Delete the NAT Gateway and its route table entries, or consolidate to one gateway shared across subnets."
+blast_radius = "Every private subnet routing through this gateway loses outbound internet access."
+rollback = "Recreate the gateway and restore the route. Takes minutes, but the address changes."
+failure_statement = "If a workload in this VPC makes outbound calls only rarely — a monthly job, a failover path — deleting the gateway breaks it the next time it runs."
+
+[[rule]]
+id = "cross-az-transfer"
+title = "Cross-AZ data transfer, charged on both ends"
+waste_class = "architecture"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST08-BP02"
+confidence = "measured"
+risk = "medium"
+# The #1 cause of surprise AWS bills. Regional transfer is billed at both the
+# sender and the receiver, so a single GB crossing an AZ boundary costs twice.
+detect = """
+SELECT
+    COALESCE(NULLIF(resource_id, ''), 'account-wide') AS resource_id,
+    MAX(region)             AS region,
+    SUM(net_amortized_cost) AS saving,
+    SUM(usage_amount)       AS gb_transferred
+FROM cur_lines
+WHERE usage_type LIKE '%DataTransfer-Regional-Bytes%'
+  AND net_amortized_cost > 0
+GROUP BY 1
+ORDER BY saving DESC
+"""
+evidence = [
+    "{gb_transferred:,.1f} GB crossed an availability-zone boundary",
+    "Regional transfer is billed on both the sending and receiving side, so each GB is charged twice",
+    "Common causes: a load balancer forwarding to targets in another AZ, an application talking to a database replica across zones, or Kubernetes pods scheduled apart from the services they call",
+]
+fix = "Co-locate the chattiest services in one AZ, enable cross-zone load balancing deliberately rather than by default, or use topology-aware routing in Kubernetes."
+blast_radius = "Concentrating traffic in one AZ reduces resilience to a zone failure — this is a genuine cost/availability trade, not a free win."
+rollback = "Restore the previous placement or routing policy."
+failure_statement = "If this traffic is deliberate cross-AZ replication for durability, removing it reduces your fault tolerance."
+
+[[rule]]
+id = "s3-no-lifecycle"
+title = "S3 data sitting in Standard storage with nothing ageing out"
+waste_class = "lifecycle"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST04-BP05"
+confidence = "bounded"
+risk = "low"
+# We can prove Standard storage exists with no transition to any cheaper class.
+# We cannot see object age from the CUR, so the *size* of the saving is bounded
+# rather than measured: a 30% figure is indicative, not a promise.
+detect = """
+SELECT
+    resource_id,
+    MAX(region)                     AS region,
+    SUM(net_amortized_cost) * 0.30  AS saving,
+    SUM(net_amortized_cost)         AS current_cost,
+    SUM(usage_amount)               AS gb_months
+FROM cur_lines
+WHERE usage_type LIKE '%TimedStorage-ByteHrs%'
+  AND product_code = 'AmazonS3'
+  AND net_amortized_cost > 0
+  AND resource_id NOT IN (
+      SELECT DISTINCT resource_id FROM cur_lines
+      WHERE usage_type LIKE '%TimedStorage-IA%'
+         OR usage_type LIKE '%TimedStorage-Glacier%'
+         OR usage_type LIKE '%TimedStorage-INT%'
+  )
+GROUP BY resource_id
+ORDER BY saving DESC
+"""
+evidence = [
+    "{gb_months:,.1f} GB-months in S3 Standard costing ${current_cost:,.2f}, with no usage in any cheaper storage class",
+    "No transition to Infrequent Access, Intelligent-Tiering or Glacier appears anywhere in the bill for this bucket",
+    "Object age is not visible in the CUR, so the saving is an indicative bound rather than a measured figure — confirm with S3 Storage Lens before acting",
+]
+fix = "Enable Intelligent-Tiering, or add a lifecycle rule transitioning objects to IA after 30 days once access patterns are confirmed."
+blast_radius = "Retrieval from Glacier classes takes minutes to hours; Intelligent-Tiering has no retrieval fee but charges a small per-object monitoring fee."
+rollback = "Remove the lifecycle rule. Objects already transitioned must be restored, which costs money and takes time."
+failure_statement = "If this bucket holds frequently-read data, or millions of objects under 128 KB, tiering can cost more than it saves."

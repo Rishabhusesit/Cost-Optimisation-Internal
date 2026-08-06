@@ -52,6 +52,9 @@ def test_inventory_is_built_from_the_bill_alone(estate):
         "i-0bbb2222",
         "db-prod-1",
         "arn:aws:s3:::example-bucket",
+        "vol-0gp2legacy",
+        "nat-0idle99",
+        "eipalloc-0idle01",
     }
 
 
@@ -178,11 +181,9 @@ def test_click_ops_resource_falls_through_to_aws_tags(coverage):
 
 def test_the_residual_is_reported_not_guessed(coverage):
     """Resources resolving to nothing are a finding, not a silent gap."""
-    unattributed = coverage.unattributed
-    assert [a.resource.resource_id for a in unattributed] == [
-        "arn:aws:s3:::example-bucket"
-    ]
-    assert unattributed[0].rung is None
+    unattributed = {a.resource.resource_id for a in coverage.unattributed}
+    assert unattributed == {"arn:aws:s3:::example-bucket", "eipalloc-0idle01"}
+    assert all(a.rung is None for a in coverage.unattributed)
 
 
 def test_coverage_is_measured_by_spend_not_resource_count(coverage):
@@ -190,8 +191,8 @@ def test_coverage_is_measured_by_spend_not_resource_count(coverage):
     assert coverage.attributed_fraction == pytest.approx(
         coverage.attributed_cost / coverage.total_cost
     )
-    # 3 of 4 resources attributed, but by spend it is a different number.
-    assert coverage.attributed_fraction != 0.75
+    # 5 of 7 resources attributed, but by spend it is a different number.
+    assert coverage.attributed_fraction != 5 / 7
 
 
 def test_meets_the_eighty_percent_exit_criterion(coverage):
@@ -214,7 +215,11 @@ def test_unallocated_pool_counts_against_coverage(coverage):
 
 def test_human_question_contains_what_we_already_know(coverage):
     """Ask only what we genuinely cannot determine."""
-    question = provenance.question_for(coverage.unattributed[0])
+    question = next(
+        provenance.question_for(a)
+        for a in coverage.unattributed
+        if a.resource.resource_id == "arn:aws:s3:::example-bucket"
+    )
     assert "arn:aws:s3:::example-bucket" in question
     assert "AmazonS3" in question
     assert "first billed" in question

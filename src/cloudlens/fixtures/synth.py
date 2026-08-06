@@ -43,6 +43,8 @@ class GroundTruth:
     # (product_code, usage_type) -> effective rate per unit
     effective_rates: dict[tuple[str, str], float] = field(default_factory=dict)
     net_amortized_totals: dict[str, float] = field(default_factory=dict)
+    # rule id -> expected monthly saving, for benchmarking the rule engine
+    planted_findings: dict[str, float] = field(default_factory=dict)
 
 
 def _row(
@@ -234,6 +236,54 @@ def _monthly_rows(period: str) -> list[dict]:
             ri_unused_upfront=6.0,
             ri_unused_recurring=4.0,
         ),
+        # --- planted waste, for the rule engine ------------------------
+        # Each of these is a known finding with a known dollar value, which is
+        # what makes this fixture a benchmark rather than just test data.
+        _row(
+            period=period,
+            line_item_type="Usage",
+            product_code="AmazonEC2",
+            usage_type="ElasticIP:IdleAddress",
+            resource_id="eipalloc-0idle01",
+            usage_amount=720.0,
+            unblended=3.60,  # 720h * $0.005
+        ),
+        _row(
+            period=period,
+            line_item_type="Usage",
+            product_code="AmazonEC2",
+            usage_type="EBS:VolumeUsage.gp2",
+            resource_id="vol-0gp2legacy",
+            usage_amount=500.0,
+            unblended=50.0,  # 500 GB-month * $0.10
+        ),
+        _row(
+            period=period,
+            line_item_type="Usage",
+            product_code="AmazonEC2",
+            usage_type="NatGateway-Hours",
+            resource_id="nat-0idle99",
+            usage_amount=720.0,
+            unblended=32.40,  # 720h * $0.045
+        ),
+        _row(
+            period=period,
+            line_item_type="Usage",
+            product_code="AmazonEC2",
+            usage_type="NatGateway-Bytes",
+            resource_id="nat-0idle99",
+            usage_amount=0.02,  # essentially nothing routed through it
+            unblended=0.001,
+        ),
+        _row(
+            period=period,
+            line_item_type="Usage",
+            product_code="AmazonEC2",
+            usage_type="DataTransfer-Regional-Bytes",
+            resource_id="i-0aaa1111",
+            usage_amount=4000.0,
+            unblended=80.0,  # 4 TB * $0.02 (billed both ends)
+        ),
         # --- non-usage rows: must never reach the rate card ------------
         _row(
             period=period,
@@ -312,6 +362,14 @@ def generate(
         ("AmazonS3", "TimedStorage-ByteHrs"): (23.0 * keep) / 1000.0,
         ("AmazonEC2", "BoxUsage:c5.2xlarge"): (180.0 * keep) / 720.0,
         ("AmazonRDS", "InstanceUsage:db.r5.large"): (120.0 * keep) / 720.0,
+    }
+    keep_ = 1.0 - EDP_DISCOUNT
+    truth.planted_findings = {
+        "idle-elastic-ip": 3.60 * keep_,
+        "gp2-to-gp3": 50.0 * keep_ * 0.20,
+        "idle-nat-gateway": 32.40 * keep_,
+        "cross-az-transfer": 80.0 * keep_,
+        "s3-no-lifecycle": 23.0 * keep_ * 0.30,
     }
     return path, truth
 

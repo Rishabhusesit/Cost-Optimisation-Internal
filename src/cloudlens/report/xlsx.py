@@ -50,6 +50,7 @@ def write(report: Report, path: str | Path) -> Path:
     _summary(book, report)
     _data_quality(book, report)
     _reconciliation(book, report)
+    _findings(book, report)
     _attribution(book, report)
     _open_questions(book, report)
     _rate_card(book, report)
@@ -99,6 +100,15 @@ def _summary(book: Workbook, report: Report) -> None:
             f"{report.effective_discount * 100:.1f}%"
             if report.effective_discount
             else "none visible",
+        ),
+        ("Findings", str(len(report.findings))),
+        (
+            "Expected monthly saving",
+            f"{report.expected_monthly_saving:,.2f}",
+        ),
+        (
+            "Saving range (worst / best)",
+            f"{report.saving_bounds[0]:,.2f} - {report.saving_bounds[1]:,.2f}",
         ),
         ("Spend with an owner", f"{report.attributed_fraction * 100:.1f}%"),
         ("Spend without an owner", f"{report.unattributed_cost:,.2f}"),
@@ -175,6 +185,58 @@ def _reconciliation(book: Workbook, report: Report) -> None:
             Verdict.FAIL: BAD_FILL,
             Verdict.NO_REFERENCE: WARN_FILL,
         }[verdict]
+
+
+def _findings(book: Workbook, report: Report) -> None:
+    columns = [
+        Column("ID", 22),
+        Column("Finding", 46),
+        Column("Class", 15),
+        Column("Monthly saving", 16, MONEY),
+        Column("Annual", 14, MONEY),
+        Column("Confidence", 13),
+        Column("Risk", 10),
+        Column("Resource", 32),
+        Column("Owner / team", 24),
+        Column("Where", 30),
+        Column("Best practice", 26),
+        Column("Fix", 60),
+        Column("Blast radius", 60),
+        Column("Rollback", 50),
+        Column("If we are wrong", 60),
+        Column("Evidence", 90),
+    ]
+    sheet = _sheet(book, "Findings", columns)
+
+    for finding in report.findings:
+        row = _add(
+            sheet,
+            columns,
+            [
+                finding.id,
+                finding.title,
+                finding.waste_class.value,
+                finding.monthly_saving,
+                finding.annual_saving,
+                finding.confidence.value,
+                finding.risk.value,
+                finding.resource_id,
+                finding.team or finding.owner,
+                finding.location,
+                finding.citation,
+                finding.fix,
+                finding.blast_radius,
+                finding.rollback,
+                finding.failure_statement,
+                " | ".join(finding.evidence),
+            ],
+        )
+        for column_index in (12, 13, 14, 15, 16):
+            sheet.cell(row=row, column=column_index).alignment = Alignment(wrap_text=True)
+        if finding.confidence.value == "bounded":
+            sheet.cell(row=row, column=6).fill = WARN_FILL
+        if finding.risk.value in ("medium", "high"):
+            sheet.cell(row=row, column=7).fill = WARN_FILL
 
 
 def _attribution(book: Workbook, report: Report) -> None:

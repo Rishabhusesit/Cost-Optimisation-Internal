@@ -17,6 +17,7 @@ EXPECTED_SHEETS = [
     "Summary",
     "Data quality",
     "Reconciliation",
+    "Findings",
     "Attribution",
     "Open questions",
     "Rate card",
@@ -142,7 +143,7 @@ def test_attribution_sheet_carries_the_evidence(clean_report, tmp_path):
     assert "Evidence" in headers and "Rung" in headers and "Code path" in headers
 
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
-    assert len(rows) == 4
+    assert len(rows) == 7
     by_resource = {row[0]: row for row in rows}
 
     ec2 = by_resource["i-0aaa1111"]
@@ -156,9 +157,11 @@ def test_unattributed_resource_reaches_open_questions(clean_report, tmp_path):
     rows = list(
         load_workbook(path)["Open questions"].iter_rows(min_row=2, values_only=True)
     )
-    assert len(rows) == 1
-    assert rows[0][0] == "arn:aws:s3:::example-bucket"
-    assert "Which team owns this" in rows[0][2]
+    assert {row[0] for row in rows} == {
+        "arn:aws:s3:::example-bucket",
+        "eipalloc-0idle01",
+    }
+    assert all("Which team owns this" in row[2] for row in rows)
 
 
 def test_money_columns_are_numeric_not_text(clean_report, tmp_path):

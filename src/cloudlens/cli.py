@@ -357,6 +357,7 @@ def _assemble(
     s3_region: str, tolerance: float,
 ):
     """Run the full pipeline and return the report model."""
+    from cloudlens.analyze import engine
     from cloudlens.model import inventory, provenance
     from cloudlens.report import model as report_model
 
@@ -366,6 +367,11 @@ def _assemble(
         resources,
         repo_root=repo,
         unallocated_pool=inventory.unattributed_spend(store),
+    )
+    findings = engine.run(
+        store,
+        attributions=coverage.attributions,
+        months=max(len(ingested.billing_periods), 1),
     )
     expected = json.loads(invoices.read_text()) if invoices else None
 
@@ -381,7 +387,82 @@ def _assemble(
         coverage=coverage,
         effective_discount=ratecard.effective_discount(store),
         repo_root=str(repo) if repo else None,
+        findings=findings,
     )
+
+
+@app.command()
+def findings(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    repo: Path | None = typer.Option(None, "--repo", help="Repo root"),
+    invoices: Path | None = typer.Option(None, "--invoices"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    top: int = typer.Option(10, "--top"),
+    detail: bool = typer.Option(False, "--detail", help="Show evidence and risk"),
+):
+    """Find waste, priced at your real rates and citing AWS best practices."""
+    with Store() as store:
+        with console.status("Analysing..."):
+            built = _assemble(
+                store, cur_path, repo, invoices, s3_region,
+                reconcile.DEFAULT_TOLERANCE,
+            )
+    _print_findings(built, top=top, detail=detail)
+
+
+def _print_findings(built, *, top: int, detail: bool) -> None:
+    from cloudlens.analyze.findings import by_class
+
+    if not built.findings:
+        console.print("\n[green]No findings.[/green] Nothing detectable in this CUR.")
+        return
+
+    pessimistic, optimistic = built.saving_bounds
+    console.print(
+        f"\n[bold]{len(built.findings)} finding(s)[/bold] · expected "
+        f"[green]{_money(built.expected_monthly_saving)}/month[/green] "
+        f"(range {_money(pessimistic)}–{_money(optimistic)})"
+    )
+    if not built.figures_are_trustworthy:
+        console.print(
+            "[yellow]Unverified:[/yellow] these are priced against rates that "
+            "have not been reconciled to a real invoice."
+        )
+
+    table = Table(header_style="bold")
+    table.add_column("Finding", max_width=44)
+    table.add_column("Class")
+    table.add_column("Monthly", justify="right")
+    table.add_column("Conf.")
+    table.add_column("Risk")
+    table.add_column("Owner")
+
+    for finding in built.findings[:top]:
+        table.add_row(
+            finding.title,
+            finding.waste_class.value,
+            _money(finding.monthly_saving),
+            finding.confidence.value,
+            finding.risk.value,
+            (finding.team or finding.owner or "[dim]unowned[/dim]"),
+        )
+    console.print()
+    console.print(table)
+
+    console.print("\n[bold]By waste class[/bold]")
+    for waste_class, amount in by_class(built.findings).items():
+        console.print(f"  {waste_class.value:<14} {_money(amount):>12}/month")
+
+    if detail:
+        for finding in built.findings[:top]:
+            console.print(f"\n[bold]{finding.id}[/bold] — {finding.title}")
+            console.print(f"  [dim]{finding.citation} · {finding.location}[/dim]")
+            for item in finding.evidence:
+                console.print(f"    · {item}")
+            console.print(f"  [cyan]Fix:[/cyan] {finding.fix}")
+            console.print(f"  [yellow]Blast radius:[/yellow] {finding.blast_radius}")
+            console.print(f"  [yellow]Rollback:[/yellow] {finding.rollback}")
+            console.print(f"  [red]If we are wrong:[/red] {finding.failure_statement}")
 
 
 @app.command()
@@ -405,7 +486,8 @@ def report(
     console.print(
         f"  {_money(built.total_cost)} covered · "
         f"{built.attributed_fraction * 100:.1f}% attributed · "
-        f"{len(built.coverage.unattributed)} open question(s)"
+        f"{len(built.findings)} finding(s) worth "
+        f"{_money(built.expected_monthly_saving)}/month"
     )
     for caveat in built.caveats:
         colour = {"blocking": "red", "warning": "yellow", "note": "dim"}[caveat.severity]
@@ -441,6 +523,8 @@ def demo(
     scan(cur_path=str(path), invoices=invoices, s3_region="us-east-1",
          tolerance=reconcile.DEFAULT_TOLERANCE, top=15)
     attribute(cur_path=str(path), repo=repo_path, s3_region="us-east-1", ask=5)
+    findings(cur_path=str(path), repo=repo_path, invoices=invoices,
+             s3_region="us-east-1", top=10, detail=False)
 
 
 if __name__ == "__main__":

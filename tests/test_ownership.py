@@ -136,10 +136,12 @@ def test_recorded_answer_closes_the_question(estate, resources):
         inventory_rows, repo_root=repo_path, unallocated_pool=pool,
         ownership=answers.OwnershipFile(path=repo_path / answers.FILENAME),
     )
-    assert len(before.unattributed) == 1
+    unanswered = {a.resource.resource_id for a in before.unattributed}
+    assert unanswered == {"arn:aws:s3:::example-bucket", "eipalloc-0idle01"}
 
     file = answers.OwnershipFile(path=repo_path / answers.FILENAME)
-    file.record("arn:aws:s3:::example-bucket", team="@data-engineering")
+    for resource_id in unanswered:
+        file.record(resource_id, team="@data-engineering")
     after = provenance.attribute(
         inventory_rows, repo_root=repo_path, unallocated_pool=pool, ownership=file
     )
