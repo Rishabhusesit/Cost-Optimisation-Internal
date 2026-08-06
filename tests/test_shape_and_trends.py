@@ -336,3 +336,66 @@ def test_tag_already_correct_produces_no_diff():
         "}\n"
     )
     assert hcl.set_tag(source, 1, "Schedule", "mon-fri:0900-1800-utc") is None
+
+
+# --- incomplete periods (found by real data) --------------------------
+
+
+def _period_store(tmp_path, rows, name="periods.parquet"):
+    """rows: (usage_start, cost)."""
+    path = tmp_path / name
+    con = duckdb.connect()
+    con.execute(
+        'CREATE TABLE t("bill_billing_period_start_date" VARCHAR, '
+        '"line_item_line_item_type" VARCHAR, "line_item_product_code" VARCHAR, '
+        '"line_item_usage_type" VARCHAR, "line_item_resource_id" VARCHAR, '
+        '"line_item_usage_amount" DOUBLE, "line_item_unblended_cost" DOUBLE, '
+        '"line_item_usage_start_date" VARCHAR)'
+    )
+    con.executemany(
+        "INSERT INTO t VALUES (?,'Usage','AmazonEC2','BoxUsage:m5.large','i-0abc',1.0,?,?)",
+        [(f"{stamp[:7]}-01T00:00:00Z", cost, stamp) for stamp, cost in rows],
+    )
+    con.execute(f"COPY (SELECT * FROM t) TO '{path}' (FORMAT PARQUET)")
+    con.close()
+
+    store = Store()
+    cur.ingest(store, str(path))
+    return store
+
+
+def test_incomplete_period_is_detected(tmp_path):
+    """A month whose data stops early is not comparable to a full one."""
+    rows = [(f"2026-06-{d:02d}T00:00:00Z", 10.0) for d in range(1, 31)]      # full
+    rows += [(f"2026-07-{d:02d}T00:00:00Z", 10.0) for d in range(1, 6)]      # 5 of 31
+    store = _period_store(tmp_path, rows)
+
+    summary = {p: complete for p, _, complete in trends.period_summary(store)}
+    assert summary["2026-06"] is True
+    assert summary["2026-07"] is False
+    store.close()
+
+
+def test_movers_ignore_the_partial_month(tmp_path):
+    """Real data caught this: a 6-day August against a full July showed every
+    service down ~85%, which is the calendar rather than the bill."""
+    rows = [(f"2026-05-{d:02d}T00:00:00Z", 10.0) for d in range(1, 32)]
+    rows += [(f"2026-06-{d:02d}T00:00:00Z", 11.0) for d in range(1, 31)]
+    rows += [(f"2026-07-{d:02d}T00:00:00Z", 10.0) for d in range(1, 4)]  # partial
+    store = _period_store(tmp_path, rows)
+
+    found = trends.movers(store, min_delta=0.01)
+    assert found, "expected a comparison between the two complete months"
+    # May ($310) -> June ($330) is a rise. Including partial July would have
+    # produced a spurious ~90% collapse instead.
+    assert found[0].delta > 0
+    store.close()
+
+
+def test_a_single_complete_period_yields_no_movers(tmp_path):
+    rows = [(f"2026-06-{d:02d}T00:00:00Z", 10.0) for d in range(1, 31)]
+    rows += [(f"2026-07-{d:02d}T00:00:00Z", 10.0) for d in range(1, 4)]
+    store = _period_store(tmp_path, rows)
+
+    assert trends.movers(store) == []
+    store.close()

@@ -1,0 +1,50 @@
+# Services billed for being available rather than for being used.
+#
+# Every rule here was written against a real bill, not invented. The Client VPN
+# rule came from an account where 84% of a $210/month spend was a VPN nobody
+# had connected to in three months — a pattern none of the original rules
+# caught, because they were aimed at the resources cost tools traditionally
+# talk about rather than at where the money actually was.
+
+[[rule]]
+id = "client-vpn-no-connections"
+title = "Client VPN endpoint billed continuously with nobody connecting"
+waste_class = "idle"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST04-BP03"
+confidence = "measured"
+risk = "medium"
+# Client VPN bills two things separately: endpoint-association hours, charged
+# whether or not anyone connects, and connection hours, charged only when
+# somebody does. Endpoint hours with no matching connection hours is therefore
+# direct evidence of an unused VPN rather than an inference from low activity.
+detect = """
+SELECT
+    COALESCE(NULLIF(resource_id, ''), 'account-wide') AS resource_id,
+    MAX(region) AS region,
+    SUM(CASE WHEN usage_type LIKE '%ClientVPN-EndpointHours%'
+             THEN net_amortized_cost ELSE 0 END)  AS saving,
+    SUM(CASE WHEN usage_type LIKE '%ClientVPN-EndpointHours%'
+             THEN usage_amount ELSE 0 END)        AS endpoint_hours,
+    SUM(CASE WHEN usage_type LIKE '%ClientVPN-ConnectionHours%'
+             THEN usage_amount ELSE 0 END)        AS connection_hours,
+    COUNT(DISTINCT billing_period)                AS periods
+FROM cur_lines
+WHERE usage_type LIKE '%ClientVPN%'
+GROUP BY 1
+HAVING SUM(CASE WHEN usage_type LIKE '%ClientVPN-EndpointHours%'
+                THEN usage_amount ELSE 0 END) > 0
+   AND SUM(CASE WHEN usage_type LIKE '%ClientVPN-ConnectionHours%'
+                THEN usage_amount ELSE 0 END) < 1.0
+ORDER BY saving DESC
+"""
+evidence = [
+    "{endpoint_hours:,.0f} endpoint-hours billed across {periods} billing period(s), with {connection_hours:,.1f} connection-hours",
+    "Client VPN bills endpoint availability and client connections as separate usage types — endpoint hours accrue whether or not anyone connects",
+    "No connection hours at all means nobody has used this VPN over the whole period covered by the bill",
+]
+fix = "Delete the endpoint, or disassociate its subnets. Association is what accrues the hourly charge, so disassociating stops the cost while keeping the configuration."
+patch = { kind = "command", command = "aws ec2 describe-client-vpn-endpoints --query 'ClientVpnEndpoints[].[ClientVpnEndpointId,Description,Status.Code]' --output table" }
+blast_radius = "Anyone relying on this VPN for access loses it. Disassociating subnets is the reversible half of the change; deleting the endpoint is not."
+rollback = "Re-associate the subnets. The endpoint keeps its configuration and certificates, so access returns within minutes."
+failure_statement = "A VPN kept for break-glass or disaster-recovery access is unused by design, and its whole value is being there on the day it is needed. Confirm why it exists before removing it."

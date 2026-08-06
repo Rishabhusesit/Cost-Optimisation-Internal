@@ -30,9 +30,14 @@ def _money(x: float) -> str:
 
 @app.command()
 def scan(
-    cur_path: str = typer.Option(
-        ..., "--cur", help="CUR location: local path, glob, or s3://bucket/prefix"
+    cur_path: str | None = typer.Option(
+        None, "--cur", help="CUR location: local path, glob, or s3://bucket/prefix"
     ),
+    cost_explorer: bool = typer.Option(
+        False, "--cost-explorer",
+        help="Use Cost Explorer instead. No setup, but aggregates only.",
+    ),
+    profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
     invoices: Path | None = typer.Option(
         None,
         "--invoices",
@@ -46,16 +51,35 @@ def scan(
     top: int = typer.Option(15, "--top", help="Rate card rows to display"),
 ):
     """Ingest a CUR, derive the real rate card, and reconcile to the invoice."""
-    with Store() as store:
-        with console.status("Reading CUR..."):
-            ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+    if not cur_path and not cost_explorer:
+        console.print("[red]Give --cur, or --cost-explorer to run without setup.[/red]")
+        raise typer.Exit(1)
 
-        console.print(
-            f"\n[bold]CUR[/bold]  {ingested.row_count:,} line items · "
-            f"{len(ingested.billing_periods)} period(s) · "
-            f"dialect [cyan]{ingested.schema.dialect.value}[/cyan]"
-        )
-        if not ingested.schema.has_net_columns:
+    with Store() as store:
+        if cost_explorer:
+            from cloudlens.ingest import costexplorer
+
+            with console.status("Querying Cost Explorer..."):
+                ingested = costexplorer.ingest(store, profile=profile)
+            console.print(
+                f"\n[bold]Cost Explorer[/bold]  {ingested.row_count:,} rows · "
+                f"{len(ingested.billing_periods)} period(s) · "
+                f"{ingested.requests} request(s), ${ingested.api_cost:.2f}"
+            )
+            console.print("[yellow]Degraded mode.[/yellow] " + " ".join(
+                f"[dim]{limit}[/dim]" for limit in ingested.limitations[:1]))
+            for limit in ingested.limitations[1:]:
+                console.print(f"  [dim]{limit}[/dim]")
+        else:
+            with console.status("Reading CUR..."):
+                ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+
+            console.print(
+                f"\n[bold]CUR[/bold]  {ingested.row_count:,} line items · "
+                f"{len(ingested.billing_periods)} period(s) · "
+                f"dialect [cyan]{ingested.schema.dialect.value}[/cyan]"
+            )
+        if not cost_explorer and not ingested.schema.has_net_columns:
             console.print(
                 "[yellow]No net_* columns present.[/yellow] No enterprise discount "
                 "is visible, so derived rates equal public pricing."
@@ -65,7 +89,14 @@ def scan(
         result = reconcile.reconcile(
             store, expected_totals=expected, tolerance=tolerance
         )
-        _print_reconciliation(result)
+        if cost_explorer and not expected:
+            console.print(
+                "\n[yellow]Reconciliation skipped.[/yellow] Cost Explorer is "
+                "itself the aggregate, so checking it against itself would "
+                "prove nothing."
+            )
+        else:
+            _print_reconciliation(result)
 
         card = ratecard.derive(store)
         discount = ratecard.effective_discount(store)
@@ -572,7 +603,9 @@ def aiscan(
 
 @app.command()
 def trends(
-    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    cur_path: str | None = typer.Option(None, "--cur", help="CUR location"),
+    cost_explorer: bool = typer.Option(False, "--cost-explorer"),
+    profile: str | None = typer.Option(None, "--profile"),
     s3_region: str = typer.Option("us-east-1", "--s3-region"),
     by: str = typer.Option("product_code", "--by", help="product_code | usage_type | region"),
 ):
@@ -580,13 +613,23 @@ def trends(
     from cloudlens.analyze import trends as analysis
 
     with Store() as store:
-        with console.status("Reading CUR..."):
-            cur.ingest(store, cur_path, s3_region=s3_region)
+        with console.status("Loading..."):
+            if cost_explorer:
+                from cloudlens.ingest import costexplorer
+                costexplorer.ingest(store, profile=profile)
+            else:
+                cur.ingest(store, cur_path, s3_region=s3_region)
 
-        totals = analysis.monthly_totals(store)
+        summary = analysis.period_summary(store)
         console.print("\n[bold]Spend by period[/bold]")
         previous = None
-        for period, amount in totals:
+        for period, amount, complete in summary:
+            if not complete:
+                console.print(
+                    f"  {period}   {_money(amount):>14}  "
+                    "[dim]partial — month still in progress, not comparable[/dim]"
+                )
+                continue
             change = (
                 f"  ({(amount - previous) / previous * 100:+.1f}%)"
                 if previous else ""

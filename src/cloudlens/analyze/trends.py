@@ -11,6 +11,7 @@ here needs Cost Anomaly Detection to be enabled, and nothing here is a forecast.
 
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass
 
 from cloudlens.ingest.cur import LINES
@@ -75,15 +76,52 @@ class Spike:
 def monthly_totals(store: Store) -> list[tuple[str, float]]:
     return [
         (period, total or 0.0)
-        for period, total in store.rows(
-            f"""
-            SELECT billing_period, SUM(net_amortized_cost)
-            FROM {LINES}
-            WHERE billing_period IS NOT NULL
-            GROUP BY 1 ORDER BY 1
-            """
-        )
+        for period, total, _ in period_summary(store)
     ]
+
+
+def period_summary(store: Store) -> list[tuple[str, float, bool]]:
+    """(period, total, complete). A period is incomplete if it is still running.
+
+    This matters more than it sounds. The current month is always partial, so
+    comparing it against a full one shows every service down 80-90% — which is
+    the calendar, not the bill. A first report full of alarming false declines
+    is how a tool loses its reader on page one.
+    """
+    rows = store.rows(
+        f"""
+        SELECT billing_period,
+               SUM(net_amortized_cost)  AS total,
+               MAX(usage_start)         AS last_seen
+        FROM {LINES}
+        WHERE billing_period IS NOT NULL
+        GROUP BY 1 ORDER BY 1
+        """
+    )
+
+    out = []
+    for period, total, last_seen in rows:
+        out.append((period, total or 0.0, _is_complete(period, last_seen)))
+    return out
+
+
+def _is_complete(period: str, last_seen) -> bool:
+    """Whether the bill covers the whole month.
+
+    Judged from the data rather than the clock: the last hour we have billed
+    must fall on the month's final day. A period whose data stops early is
+    incomplete whether that is because the month is still running or because
+    the export was cut short.
+    """
+    if last_seen is None:
+        return False
+    try:
+        year, month = (int(part) for part in period.split("-")[:2])
+    except (ValueError, TypeError):
+        return False
+
+    last_day = calendar.monthrange(year, month)[1]
+    return getattr(last_seen, "day", 0) >= last_day
 
 
 def movers(
@@ -97,7 +135,9 @@ def movers(
     if by not in ("product_code", "usage_type", "usage_account_id", "region"):
         raise ValueError(f"Cannot group by {by!r}.")
 
-    periods = [p for p, _ in monthly_totals(store)]
+    # Complete periods only. A partial month compared against a full one is
+    # not a trend, and reporting it as one is worse than reporting nothing.
+    periods = [p for p, _, complete in period_summary(store) if complete]
     if len(periods) < 2:
         return []
     previous, current = periods[-2], periods[-1]
@@ -184,7 +224,7 @@ def new_resources(store: Store, *, limit: int = 15, min_cost: float = 1.0):
     Useful on a first engagement: it shows what the account started paying for
     recently, which is usually what someone is about to be asked about.
     """
-    periods = [p for p, _ in monthly_totals(store)]
+    periods = [p for p, _, complete in period_summary(store) if complete]
     if len(periods) < 2:
         return []
     latest = periods[-1]
