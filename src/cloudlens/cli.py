@@ -384,15 +384,20 @@ def tagplan(
 
 
 def _assemble(
-    store: Store, cur_path: str, repo: Path | None, invoices: Path | None,
+    store: Store, cur_path: str | None, repo: Path | None, invoices: Path | None,
     s3_region: str, tolerance: float, flow_path: str | None = None,
+    cost_explorer: bool = False, profile: str | None = None,
 ):
     """Run the full pipeline and return the report model."""
     from cloudlens.analyze import engine
     from cloudlens.model import inventory, provenance
     from cloudlens.report import model as report_model
 
-    ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+    if cost_explorer:
+        from cloudlens.ingest import costexplorer
+        ingested = costexplorer.ingest(store, profile=profile)
+    else:
+        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
     resources = inventory.build(store, ingested.schema)
     coverage = provenance.attribute(
         resources,
@@ -470,7 +475,9 @@ def _assemble(
 
 @app.command()
 def findings(
-    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    cur_path: str | None = typer.Option(None, "--cur", help="CUR location"),
+    cost_explorer: bool = typer.Option(False, "--cost-explorer"),
+    profile: str | None = typer.Option(None, "--profile"),
     repo: Path | None = typer.Option(None, "--repo", help="Repo root"),
     invoices: Path | None = typer.Option(None, "--invoices"),
     s3_region: str = typer.Option("us-east-1", "--s3-region"),
@@ -485,7 +492,7 @@ def findings(
         with console.status("Analysing..."):
             built = _assemble(
                 store, cur_path, repo, invoices, s3_region,
-                reconcile.DEFAULT_TOLERANCE, flow_logs,
+                reconcile.DEFAULT_TOLERANCE, flow_logs, cost_explorer, profile,
             )
     _print_findings(built, top=top, detail=detail)
 
@@ -701,6 +708,74 @@ def profile(
 
 
 @app.command()
+def coverage(
+    cur_path: str | None = typer.Option(None, "--cur", help="CUR location"),
+    cost_explorer: bool = typer.Option(False, "--cost-explorer"),
+    profile: str | None = typer.Option(None, "--profile"),
+    repo: Path | None = typer.Option(None, "--repo"),
+    invoices: Path | None = typer.Option(None, "--invoices"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    top: int = typer.Option(12, "--top"),
+):
+    """Which of your dollars did we actually examine? Including the ones we did not."""
+    from cloudlens.analyze import coverage as analysis
+    from cloudlens.analyze import trends
+
+    with Store() as store:
+        with console.status("Analysing coverage..."):
+            built = _assemble(
+                store, cur_path, repo, invoices, s3_region,
+                reconcile.DEFAULT_TOLERANCE, None, cost_explorer, profile,
+            )
+            summary = trends.period_summary(store)
+            complete = [p for p, _, c in summary if c]
+            partial = tuple(p for p, _, c in summary if not c)
+            result = analysis.analyse(
+                store, built.findings, months=max(len(complete), 1),
+                exclude_periods=partial,
+            )
+
+    total = result.total or 1.0
+    console.print(
+        f"\n[bold]Coverage[/bold]  {_money(total)}/month examined across "
+        f"{len(result.segments)} cost driver(s)"
+    )
+    for label, amount, colour in (
+        ("a rule found something here", result.with_findings, "yellow"),
+        ("a rule looked and found nothing", result.clean, "green"),
+        ("no rule looks at this at all", result.unexamined, "red"),
+    ):
+        console.print(
+            f"  [{colour}]{_money(amount):>12}[/{colour}]  "
+            f"{amount / total * 100:5.1f}%   {label}"
+        )
+
+    blind = result.blind_spots[:top]
+    if blind:
+        console.print(
+            "\n[bold]Not examined[/bold]  [dim]largest first — this is the "
+            "backlog, in priority order[/dim]"
+        )
+        table = Table(header_style="bold")
+        table.add_column("Monthly", justify="right")
+        table.add_column("Share", justify="right")
+        table.add_column("Service")
+        table.add_column("Usage type")
+        for segment in blind:
+            table.add_row(
+                _money(segment.monthly_cost),
+                f"{segment.monthly_cost / total * 100:.1f}%",
+                (segment.product_code or "—")[:22],
+                segment.usage_type[:40],
+            )
+        console.print(table)
+        console.print(
+            "\n[dim]A report showing three findings looks the same whether it "
+            "examined 95% of the bill or 5%. This is the difference.[/dim]"
+        )
+
+
+@app.command()
 def fix(
     cur_path: str = typer.Option(..., "--cur", help="CUR location"),
     repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
@@ -808,7 +883,9 @@ def ci(
 
 @app.command()
 def report(
-    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    cur_path: str | None = typer.Option(None, "--cur", help="CUR location"),
+    cost_explorer: bool = typer.Option(False, "--cost-explorer"),
+    profile: str | None = typer.Option(None, "--profile"),
     out: Path = typer.Option(Path("cloudlens-report.xlsx"), "--out"),
     repo: Path | None = typer.Option(None, "--repo", help="Repo root"),
     invoices: Path | None = typer.Option(None, "--invoices"),
@@ -824,7 +901,8 @@ def report(
     with Store() as store:
         with console.status("Building report..."):
             built = _assemble(
-                store, cur_path, repo, invoices, s3_region, tolerance, flow_logs
+                store, cur_path, repo, invoices, s3_region, tolerance, flow_logs,
+                cost_explorer, profile,
             )
             path = xlsx.write(built, out)
 

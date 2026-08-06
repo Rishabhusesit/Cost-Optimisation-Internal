@@ -225,3 +225,85 @@ def test_waste_classes_are_spread_across_the_taxonomy(findings):
     assert WasteClass.ARCHITECTURE in classes
     assert WasteClass.LIFECYCLE in classes
     assert WasteClass.ORPHANED in classes
+
+
+# --- coverage: what we did not examine --------------------------------
+
+
+def test_coverage_splits_every_dollar(estate):
+    """A report with three findings looks the same whether it examined 95% of
+    the bill or 5%. Coverage is what makes that visible."""
+    from cloudlens.analyze import coverage as cov
+
+    cur_path, _, _ = estate
+    with Store() as store:
+        ingested = cur.ingest(store, str(cur_path))
+        findings = engine.run(store, months=len(ingested.billing_periods))
+        result = cov.analyse(store, findings, months=len(ingested.billing_periods))
+
+    assert result.total > 0
+    assert result.with_findings + result.clean + result.unexamined == pytest.approx(
+        result.total
+    )
+
+
+def test_unexamined_spend_is_reported(estate):
+    """Services no rule looks at must be named, not silently omitted."""
+    from cloudlens.analyze import coverage as cov
+
+    cur_path, _, _ = estate
+    with Store() as store:
+        ingested = cur.ingest(store, str(cur_path))
+        findings = engine.run(store, months=len(ingested.billing_periods))
+        result = cov.analyse(store, findings, months=len(ingested.billing_periods))
+
+    assert result.unexamined > 0, "the fixture has spend no rule covers"
+    assert result.blind_spots
+    assert result.blind_spots == sorted(
+        result.blind_spots, key=lambda s: s.monthly_cost, reverse=True
+    )
+
+
+def test_flagged_usage_types_are_attributed_to_a_finding(estate):
+    from cloudlens.analyze import coverage as cov
+
+    cur_path, _, _ = estate
+    with Store() as store:
+        ingested = cur.ingest(store, str(cur_path))
+        findings = engine.run(store, months=len(ingested.billing_periods))
+        result = cov.analyse(store, findings, months=len(ingested.billing_periods))
+
+    flagged = [s for s in result.segments if s.status == "finding"]
+    assert flagged, "rules fired, so some segment must be marked as a finding"
+    assert all(s.rules for s in flagged)
+
+
+def test_null_resource_ids_do_not_inflate_coverage(tmp_path):
+    """Cost Explorer has no resource ids at all. An earlier implementation
+    joined on them and reported 100% coverage on every account."""
+    import duckdb
+
+    from cloudlens.analyze import coverage as cov
+
+    path = tmp_path / "no-ids.parquet"
+    con = duckdb.connect()
+    con.execute(
+        f"""
+        COPY (SELECT
+            '2026-07-01T00:00:00Z' AS "bill_billing_period_start_date",
+            'Usage' AS "line_item_line_item_type",
+            'AmazonSomethingExotic' AS "line_item_product_code",
+            'USE1-NobodyHasARuleForThis' AS "line_item_usage_type",
+            100.0 AS "line_item_usage_amount",
+            50.0 AS "line_item_unblended_cost"
+        ) TO '{path}' (FORMAT PARQUET)
+        """
+    )
+    con.close()
+
+    with Store() as store:
+        cur.ingest(store, str(path))
+        result = cov.analyse(store, [], months=1)
+
+    assert result.unexamined == pytest.approx(50.0)
+    assert result.examined_fraction == 0.0
