@@ -55,6 +55,7 @@ def test_inventory_is_built_from_the_bill_alone(estate):
         "vol-0gp2legacy",
         "nat-0idle99",
         "nat-0shaped1",
+        "i-0uatworker",
         "eipalloc-0idle01",
     }
 
@@ -193,7 +194,7 @@ def test_coverage_is_measured_by_spend_not_resource_count(coverage):
         coverage.attributed_cost / coverage.total_cost
     )
     # 5 of 7 resources attributed, but by spend it is a different number.
-    assert coverage.attributed_fraction != 6 / 8
+    assert coverage.attributed_fraction != 7 / 9
 
 
 def test_meets_the_eighty_percent_exit_criterion(coverage):

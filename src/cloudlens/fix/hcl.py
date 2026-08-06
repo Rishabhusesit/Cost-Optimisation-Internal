@@ -128,6 +128,62 @@ def _depth_at(lines: list[str], start: int, target: int) -> int:
     return depth
 
 
+_TAGS_OPEN = re.compile(r'^(?P<indent>\s*)tags(?P<gap>\s*=\s*)\{\s*$')
+
+
+def set_tag(
+    source: str, block_line: int, key: str, value: str
+) -> tuple[str, Edit] | None:
+    """Add a tag to the block opening at `block_line`.
+
+    Merges into an existing `tags = { ... }` when there is one, and creates the
+    block otherwise. Returns None if the tag is already set to this value, so a
+    correct resource produces no diff and no review noise.
+    """
+    lines = source.splitlines(keepends=True)
+    extent = block_extent(lines, block_line)
+    if extent is None:
+        return None
+    start, end = extent
+
+    existing = re.compile(rf'^\s*{re.escape(key)}\s*=\s*"(?P<value>[^"]*)"')
+    for offset in range(start, end):
+        match = existing.match(lines[offset])
+        if match:
+            if match.group("value") == value:
+                return None
+            return set_attribute(source, block_line, key, value)
+
+    for offset in range(start, end):
+        opener = _TAGS_OPEN.match(lines[offset].rstrip("\n"))
+        if not opener or _depth_at(lines, start, offset) != 1:
+            continue
+        indent = opener.group("indent") + "  "
+        inserted = f'{indent}{key} = "{value}"\n'
+        edited = lines[: offset + 1] + [inserted] + lines[offset + 1 :]
+        return "".join(edited), Edit(
+            line=offset + 2, before="", after=inserted.rstrip("\n")
+        )
+
+    # No tags block: create one just before the closing brace.
+    closing = end - 1
+    indent = _leading(lines[start]) + "  "
+    block = [
+        f"\n",
+        f"{indent}tags = {{\n",
+        f"{indent}  {key} = \"{value}\"\n",
+        f"{indent}}}\n",
+    ]
+    edited = lines[:closing] + block + lines[closing:]
+    return "".join(edited), Edit(
+        line=closing + 2, before="", after=f'{indent}tags = {{'
+    )
+
+
+def _leading(line: str) -> str:
+    return line[: len(line) - len(line.lstrip())]
+
+
 def append_block(source: str, block: str) -> tuple[str, Edit]:
     """Add a new top-level block at the end of the file."""
     trimmed = source.rstrip("\n")

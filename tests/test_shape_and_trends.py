@@ -240,3 +240,99 @@ def test_small_wobbles_are_not_spikes(tmp_path):
     with Store() as store:
         cur.ingest(store, str(path))
         assert trends.spikes(store) == []  # statistically extreme, financially trivial
+
+
+# --- fixing a schedulable finding -------------------------------------
+
+
+def test_stoppable_resource_gets_a_schedule_tag_patch(tmp_path):
+    """The window derived from the bill becomes the tag value."""
+    from cloudlens.fixtures import repo as repo_fixture
+    from cloudlens.fix import patch as fixer
+    from cloudlens.model import inventory, provenance
+
+    cur_path, _ = synth.generate(tmp_path / "cur")
+    repo_path = repo_fixture.generate(tmp_path / "repo")
+
+    with Store() as store:
+        ingested = cur.ingest(store, str(cur_path))
+        coverage = provenance.attribute(
+            inventory.build(store, ingested.schema), repo_root=repo_path
+        )
+        findings = shape.schedulable(
+            store, attributions=coverage.attributions, months=2
+        )
+
+    worker = next(f for f in findings if f.resource_id == "i-0uatworker")
+    assert worker.detail["schedule"] == "mon-fri:0900-1800-utc"
+
+    built = fixer.build(worker, worker.detail.get("_patch"), repo_root=repo_path)
+    assert built.kind == "diff"
+    assert '+    Schedule = "mon-fri:0900-1800-utc"' in built.diff
+    assert 'Name = "uat-worker"' in built.diff  # the existing tag survives
+
+
+def test_rds_restart_caveat_is_stated(store):
+    """A stopped RDS instance restarts itself after seven days."""
+    worker = next(
+        f for f in shape.schedulable(store, months=2)
+        if f.detail.get("stoppable")
+    )
+    assert "restarts itself after seven days" in worker.failure_statement
+
+
+def test_unstoppable_resource_is_not_told_to_schedule(store):
+    """A NAT gateway has no stopped state: 'schedule it off' is impossible,
+    not merely a smaller version of the fix."""
+    nat = next(
+        f for f in shape.schedulable(store, months=2)
+        if f.resource_id == "nat-0shaped1"
+    )
+
+    assert nat.detail["stoppable"] is False
+    assert "cannot be scheduled" in nat.title
+    assert "cannot be stopped and started" in nat.fix
+    assert "_patch" not in nat.detail
+
+
+def test_tag_merges_into_an_existing_block():
+    from cloudlens.fix import hcl
+
+    source = (
+        'resource "aws_instance" "x" {\n'
+        '  instance_type = "t3.large"\n\n'
+        "  tags = {\n"
+        '    Name = "keep-me"\n'
+        "  }\n"
+        "}\n"
+    )
+    edited, _ = hcl.set_tag(source, 1, "Schedule", "mon-fri:0900-1800-utc")
+
+    assert 'Name = "keep-me"' in edited
+    assert 'Schedule = "mon-fri:0900-1800-utc"' in edited
+    assert edited.count("tags = {") == 1  # merged, not duplicated
+
+
+def test_tag_block_is_created_when_absent():
+    from cloudlens.fix import hcl
+
+    source = 'resource "aws_instance" "x" {\n  instance_type = "t3.large"\n}\n'
+    edited, _ = hcl.set_tag(source, 1, "Schedule", "mon-fri:0900-1800-utc")
+
+    assert "tags = {" in edited
+    assert edited.rstrip().endswith("}")
+    assert 'instance_type = "t3.large"' in edited
+
+
+def test_tag_already_correct_produces_no_diff():
+    """A correct resource must not generate review noise."""
+    from cloudlens.fix import hcl
+
+    source = (
+        'resource "aws_instance" "x" {\n'
+        "  tags = {\n"
+        '    Schedule = "mon-fri:0900-1800-utc"\n'
+        "  }\n"
+        "}\n"
+    )
+    assert hcl.set_tag(source, 1, "Schedule", "mon-fri:0900-1800-utc") is None

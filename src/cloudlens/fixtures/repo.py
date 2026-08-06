@@ -7,6 +7,7 @@ Deliberately imperfect, because real estates are:
   vol-0gp2..  declared in Terraform (a gp2 volume to migrate)  -> rung 1
   nat-0idle.. declared in Terraform (an idle NAT gateway)       -> rung 1
   nat-0shap.. declared in Terraform (busy only in office hours) -> rung 1
+  i-0uatwor.. declared in Terraform (office hours, and stoppable) -> rung 1
   i-0bbb2222  NOT in code — click-ops, but carries an ASG tag   -> rung 3
   eipalloc-.. NOT in code — an orphaned Elastic IP              -> unattributed
   s3 bucket   NOT in code, no useful tags                       -> unattributed
@@ -36,6 +37,15 @@ resource "aws_instance" "orders_worker" {
 
 resource "aws_security_group" "orders" {
   name = "orders-sg"
+}
+
+resource "aws_instance" "uat_worker" {
+  ami           = "ami-0abc123"
+  instance_type = "t3.large"
+
+  tags = {
+    Name = "uat-worker"
+  }
 }
 
 resource "aws_ebs_volume" "orders_data" {
@@ -102,6 +112,12 @@ STATE = {
                     }
                 }
             ],
+        },
+        {
+            "mode": "managed",
+            "type": "aws_instance",
+            "name": "uat_worker",
+            "instances": [{"attributes": {"id": "i-0uatworker"}}],
         },
         {
             "mode": "managed",

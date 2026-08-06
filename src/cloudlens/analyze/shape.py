@@ -65,6 +65,38 @@ ACTIVITY_FLOOR = 1e-9
 # raising. Anything less is a normal traffic curve, not a schedulable window.
 MIN_IDLE_FRACTION = 0.40
 
+# Resources that can actually be stopped and started. Getting this wrong gives
+# genuinely bad advice: a NAT gateway has no stopped state, so "schedule it off"
+# is not a smaller version of the fix, it is impossible. For those the honest
+# recommendation is a different one entirely.
+STOPPABLE_PATTERNS = ("BoxUsage", "InstanceUsage", "NodeUsage")
+
+# Tag key consumed by Instance Scheduler on AWS and most equivalents.
+SCHEDULE_TAG = "Schedule"
+
+
+def _is_stoppable(store: Store, resource_id: str) -> bool:
+    hit = store.scalar(
+        f"""
+        SELECT 1 FROM {LINES}
+        WHERE resource_id = ?
+          AND ({_like("usage_type", STOPPABLE_PATTERNS)})
+        LIMIT 1
+        """,
+        [resource_id],
+    )
+    return bool(hit)
+
+
+def _window_expression(profile: "Profile") -> str | None:
+    """The observed active window, as a schedule a human can read."""
+    window = profile.busiest_window()
+    days = profile.active_weekdays()
+    if not window:
+        return None
+    span = "mon-fri" if days == [1, 2, 3, 4, 5] else "custom"
+    return f"{span}:{window[0]:02d}00-{window[1] + 1:02d}00-utc"
+
 
 def _like(column: str, patterns: tuple[str, ...]) -> str:
     return " OR ".join(f"{column} LIKE '%{p}%'" for p in patterns)
@@ -216,6 +248,8 @@ def schedulable(
         window = profile.busiest_window()
         days = profile.active_weekdays()
         attribution = owners.get(profile.resource_id)
+        stoppable = _is_stoppable(store, profile.resource_id)
+        schedule = _window_expression(profile)
 
         evidence = [
             f"Billed for {profile.provisioned_hours:,.0f} hours but showed "
@@ -235,32 +269,66 @@ def schedulable(
             "no describe permission were needed"
         )
 
+        if stoppable:
+            fix_text = (
+                f"Tag it `{SCHEDULE_TAG} = {schedule}` and let Instance "
+                "Scheduler stop it outside the active window."
+                if schedule
+                else "Schedule it off outside the active window."
+            )
+            blast_radius = (
+                "Anything reaching this resource while it is stopped fails. "
+                "Widen the window before narrowing it."
+            )
+            rollback = "Remove the tag. The resource returns to running continuously."
+            failure = (
+                "Quiet is not the same as unneeded. A disaster-recovery standby, "
+                "a quarterly batch job or a failover path can be silent for weeks "
+                "and still be essential. Note also that a stopped RDS instance "
+                "restarts itself after seven days, so scheduling it needs the "
+                "stop reapplied rather than set once."
+            )
+            patch = (
+                {"kind": "tag", "key": SCHEDULE_TAG, "value": schedule}
+                if schedule
+                else None
+            )
+        else:
+            # No stopped state exists for this resource type.
+            fix_text = (
+                "This resource type cannot be stopped and started, so it cannot "
+                "be scheduled. Either delete it and recreate it when needed, or "
+                "consolidate its work onto a shared resource that stays busy."
+            )
+            blast_radius = (
+                "Deleting it removes the path entirely; everything depending on "
+                "it loses that route until a replacement exists."
+            )
+            rollback = "Recreate the resource, though its address will change."
+            failure = (
+                "Quiet is not the same as unneeded — a rarely-used egress path "
+                "or a failover route can be silent for weeks and still matter."
+            )
+            patch = None
+
         findings.append(
             Finding(
                 id=f"schedulable-{index:03d}",
                 rule_id="provisioned-beyond-use",
-                title="Provisioned around the clock, active only part of it",
+                title=(
+                    "Provisioned around the clock, active only part of it"
+                    if stoppable
+                    else "Provisioned around the clock but rarely used, and cannot be scheduled"
+                ),
                 waste_class=WasteClass.INTENT,
                 monthly_saving=saving,
                 confidence=Confidence.BOUNDED,
                 risk=Risk.MEDIUM,
                 evidence=evidence,
-                blast_radius=(
-                    "Anything reaching this resource outside the active window "
-                    "fails while it is stopped."
-                ),
-                rollback="Remove the schedule. The resource returns to running continuously.",
-                failure_statement=(
-                    "Quiet is not the same as unneeded. A disaster-recovery "
-                    "standby, a quarterly batch job or a failover path can be "
-                    "silent for weeks and still be essential — confirm with the "
-                    "owner before scheduling anything."
-                ),
-                fix=(
-                    "If this is non-production, schedule it off outside the "
-                    "active window. If it is production, the idle hours are "
-                    "telling you the capacity is oversized."
-                ),
+                blast_radius=blast_radius,
+                rollback=rollback,
+                failure_statement=failure,
+                fix=fix_text,
                 resource_id=profile.resource_id,
                 lens="AWS Well-Architected Framework",
                 best_practice="COST09-BP02",
@@ -274,6 +342,9 @@ def schedulable(
                     "active_hours": profile.active_hours,
                     "observed_hours": profile.observed_hours,
                     "quiet_cells": profile.quiet_cells,
+                    "schedule": schedule or "",
+                    "stoppable": stoppable,
+                    **({"_patch": patch} if patch else {}),
                 },
             )
         )

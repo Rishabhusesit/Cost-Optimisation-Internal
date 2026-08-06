@@ -172,8 +172,34 @@ def _shaped_rows(period: str) -> list[dict]:
             provisioned["usage_start"] = stamp
             rows.append(provisioned)
 
+            # An EC2 instance with the same rhythm. Unlike a NAT gateway this
+            # one *can* be stopped, so it exercises the schedule-tag patch.
+            worker = _row(
+                period=period,
+                line_item_type="Usage",
+                product_code="AmazonEC2",
+                usage_type="BoxUsage:t3.large",
+                instance_type="t3.large",
+                resource_id="i-0uatworker",
+                usage_amount=1.0,
+                unblended=0.0832,
+            )
+            worker["usage_start"] = stamp
+            rows.append(worker)
+
             # Actually used only 09:00-17:59 on weekdays.
             if weekday < 5 and 9 <= hour < 18:
+                worker_traffic = _row(
+                    period=period,
+                    line_item_type="Usage",
+                    product_code="AmazonEC2",
+                    usage_type="DataTransfer-Out-Bytes",
+                    resource_id="i-0uatworker",
+                    usage_amount=3.0,
+                    unblended=0.27,
+                )
+                worker_traffic["usage_start"] = stamp
+                rows.append(worker_traffic)
                 active = _row(
                     period=period,
                     line_item_type="Usage",

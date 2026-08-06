@@ -93,6 +93,9 @@ def build(
     if kind == "attribute":
         return _attribute_patch(finding, patch_spec, repo_root, common)
 
+    if kind == "tag":
+        return _tag_patch(finding, patch_spec, repo_root, common)
+
     if kind == "append_block":
         return _append_patch(finding, patch_spec, repo_root, common)
 
@@ -133,6 +136,42 @@ def _attribute_patch(
                 f"Could not find `{spec['attribute']} = \"{spec.get('from')}\"` "
                 "in the declaring block. The code may have changed since the "
                 "scan, so we will not guess at an edit."
+            ),
+            **common,
+        )
+
+    edited, edit = result
+    return Patch(
+        kind="diff",
+        diff=_unified(finding.code_path, source, edited),
+        line=edit.line,
+        **{k: v for k, v in common.items() if k != "line"},
+    )
+
+
+def _tag_patch(
+    finding: Finding, spec: dict, repo_root: str | Path | None, common: dict
+) -> Patch:
+    resolved = _resolve(finding, repo_root)
+    if resolved is None:
+        return Patch(
+            kind="manual",
+            reason_unavailable=(
+                "This resource is not declared in any Terraform we can see, so "
+                "the tag has to be applied by hand or through the console."
+            ),
+            **common,
+        )
+
+    path, source = resolved
+    value = str(spec.get("value", "")).format(**finding.detail)
+    result = hcl.set_tag(source, finding.code_line, spec["key"], value)
+    if result is None:
+        return Patch(
+            kind="manual",
+            reason_unavailable=(
+                f"`{spec['key']}` is already set to `{value}` here, so there is "
+                "nothing to change."
             ),
             **common,
         )
