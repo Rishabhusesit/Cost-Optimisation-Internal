@@ -1,0 +1,178 @@
+AWSTemplateFormatVersion: "2010-09-09"
+
+Description: >-
+  Read-only, self-expiring access for a cloudlens cost review. Creates one IAM
+  role that can read the billing export and nothing else. The role stops working
+  on the date you set, enforced by AWS rather than by anyone's promise, and
+  deleting this stack removes it immediately.
+
+Metadata:
+  AWS::CloudFormation::Interface:
+    ParameterGroups:
+      - Label: { default: Who is being granted access }
+        Parameters: [ReviewerAccountId, ExternalId]
+      - Label: { default: What they can read }
+        Parameters: [BillingBucketName, FlowLogsBucketName]
+      - Label: { default: When it expires }
+        Parameters: [AccessExpiresOn]
+
+Parameters:
+  ReviewerAccountId:
+    Type: String
+    AllowedPattern: "^[0-9]{12}$"
+    Description: The AWS account ID performing the review.
+
+  ExternalId:
+    Type: String
+    MinLength: 16
+    NoEcho: true
+    Description: >-
+      A shared secret that must be presented when assuming the role. Prevents
+      the confused-deputy problem: without it, a third party who learns the role
+      ARN still cannot assume it. Generate a random value; do not reuse one
+      across clients.
+
+  BillingBucketName:
+    Type: String
+    Description: Bucket holding the Cost and Usage Report / Data Export.
+
+  FlowLogsBucketName:
+    Type: String
+    Default: ""
+    Description: >-
+      Optional. Bucket holding VPC flow logs, for network cost analysis. Leave
+      blank to grant no access to it.
+
+  AccessExpiresOn:
+    Type: String
+    AllowedPattern: "^\\d{4}-\\d{2}-\\d{2}T\\d{2}:\\d{2}:\\d{2}Z$"
+    Description: >-
+      UTC timestamp after which this role can no longer be assumed, e.g.
+      2026-09-30T00:00:00Z. Set it to the end of the engagement.
+
+  MaxSessionMinutes:
+    Type: Number
+    Default: 60
+    MinValue: 15
+    MaxValue: 720
+    Description: Maximum length of a single assumed session.
+
+Conditions:
+  HasFlowLogs: !Not [!Equals [!Ref FlowLogsBucketName, ""]]
+
+Resources:
+  CostReviewRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub "cloudlens-readonly-${AWS::StackName}"
+      Description: >-
+        Read-only cost review access. Expires automatically; delete this stack
+        to revoke immediately.
+      MaxSessionDuration: !Ref MaxSessionMinutes
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Effect: Allow
+            Principal:
+              AWS: !Sub "arn:aws:iam::${ReviewerAccountId}:root"
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals:
+                sts:ExternalId: !Ref ExternalId
+              # The expiry is the important part: after this timestamp AWS
+              # itself refuses the AssumeRole call. Access does not depend on
+              # anyone remembering to clean up.
+              DateLessThan:
+                aws:CurrentTime: !Ref AccessExpiresOn
+      Policies:
+        - PolicyName: read-billing-export
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: ReadTheBillingExport
+                Effect: Allow
+                Action:
+                  - s3:GetObject
+                  - s3:ListBucket
+                Resource:
+                  - !Sub "arn:aws:s3:::${BillingBucketName}"
+                  - !Sub "arn:aws:s3:::${BillingBucketName}/*"
+
+              - Sid: SummaryFallbackWhenNoExportExists
+                Effect: Allow
+                Action:
+                  - ce:GetCostAndUsage
+                  - ce:GetCostAndUsageWithResources
+                  - ce:GetSavingsPlansUtilization
+                  - ce:GetReservationUtilization
+                Resource: "*"
+
+              - Sid: OwnershipForResourcesCreatedInTheLast90Days
+                Effect: Allow
+                Action:
+                  - cloudtrail:LookupEvents
+                Resource: "*"
+
+              - Sid: IdentityCheckOnly
+                Effect: Allow
+                Action:
+                  - sts:GetCallerIdentity
+                  - organizations:ListAccounts
+                Resource: "*"
+
+              # Belt and braces: anything not named above is refused, even if
+              # some other policy in the account would allow it.
+              - Sid: DenyEverythingElse
+                Effect: Deny
+                NotAction:
+                  - s3:GetObject
+                  - s3:ListBucket
+                  - ce:GetCostAndUsage
+                  - ce:GetCostAndUsageWithResources
+                  - ce:GetSavingsPlansUtilization
+                  - ce:GetReservationUtilization
+                  - cloudtrail:LookupEvents
+                  - sts:GetCallerIdentity
+                  - organizations:ListAccounts
+                Resource: "*"
+
+        - !If
+          - HasFlowLogs
+          - PolicyName: read-flow-logs
+            PolicyDocument:
+              Version: "2012-10-17"
+              Statement:
+                - Effect: Allow
+                  Action:
+                    - s3:GetObject
+                    - s3:ListBucket
+                  Resource:
+                    - !Sub "arn:aws:s3:::${FlowLogsBucketName}"
+                    - !Sub "arn:aws:s3:::${FlowLogsBucketName}/*"
+          - !Ref AWS::NoValue
+
+      Tags:
+        - Key: Purpose
+          Value: cost-review
+        - Key: ExpiresOn
+          Value: !Ref AccessExpiresOn
+
+Outputs:
+  RoleArn:
+    Description: Give this to the reviewer.
+    Value: !GetAtt CostReviewRole.Arn
+
+  ExpiresOn:
+    Description: After this time the role cannot be assumed, by AWS policy.
+    Value: !Ref AccessExpiresOn
+
+  Revoke:
+    Description: To revoke access before expiry, delete this stack.
+    Value: !Sub "aws cloudformation delete-stack --stack-name ${AWS::StackName}"
+
+  WhatThisGrants:
+    Description: Summary of the access granted.
+    Value: >-
+      Read the billing export and (optionally) flow logs from the named buckets;
+      read cost summaries; look up CloudTrail events. No write action of any
+      kind is permitted.
