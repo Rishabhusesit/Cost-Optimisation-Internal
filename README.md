@@ -1,3 +1,179 @@
 # cloudlens
 
-Code-grounded FinOps. See DESIGN.md.
+Cloud cost findings priced at **your negotiated rates**, reconciled to **your
+actual invoice**, and delivered as **changes you can merge**.
+
+Runs on your machine. Reads your bill and your code. Sends nothing anywhere.
+
+```bash
+uv run cloudlens demo      # no AWS account needed
+```
+
+---
+
+## Why another one
+
+Three things this does that the others do not.
+
+**It knows what you actually pay.** The AWS Price List API is documented as
+*"for informational purposes only"*. Every tool that prices findings from it —
+including the pre-deploy estimators — is wrong for any customer with an
+enterprise discount, commonly by 20–40%, always in the direction of overstating.
+cloudlens derives your real rate card from your own bill:
+
+```
+Rate card  4 rates derived from your own billing data (4 measured)
+Observed discount off public pricing: 16.0% — pricing findings at list price
+would overstate savings by roughly this much.
+```
+
+**It refuses to publish numbers that don't tie out.** Every run reconciles
+computed spend against your real invoice. If it doesn't match, you get the
+discrepancy instead of a savings figure.
+
+```
+┏━━━━━━━━━┳━━━━━━━━━━┳━━━━━━━━━┳━━━━━━━━┳━━━━━━━━━━┓
+┃ Period  ┃ Computed ┃ Invoice ┃  Delta ┃          ┃
+┡━━━━━━━━━╇━━━━━━━━━━╇━━━━━━━━━╇━━━━━━━━╇━━━━━━━━━━┩
+│ 2026-07 │  $253.46 │ $253.46 │ +0.00% │ ties out │
+└─────────┴──────────┴─────────┴────────┴──────────┘
+```
+
+**It proves savings against history rather than projecting them.**
+
+> *"Had this been applied at the start of 2026-06, your actual invoices for
+> 2026-06 and 2026-07 would have been $27.22 and $27.22 lower — computed
+> against your own line items."*
+
+---
+
+## Install
+
+```bash
+git clone <repo> && cd cloudlens
+uv sync                    # or: pip install -e .
+uv run cloudlens demo
+```
+
+Python 3.11+. Four dependencies: duckdb, boto3, rich, typer, openpyxl.
+
+---
+
+## Use
+
+### Without a repo — works on day one
+
+Source access is a hard ask on a first engagement, so everything here comes from
+the bill alone. No CloudWatch, no agent, no describe permission.
+
+```bash
+cloudlens scan     --cur s3://bucket/prefix/ --invoices invoices.json
+cloudlens trends   --cur s3://bucket/prefix/
+cloudlens profile  --cur s3://bucket/prefix/
+```
+
+An hourly CUR is a time series, not a ledger — so the weekly rhythm of every
+resource is already in it:
+
+```
+i-0uatworker   billed 1,464h · active 405h · 72% idle · $55.34
+
+        00              06              12              18
+  Sun  ························
+  Mon  ·········█████████······
+  Fri  ·········█████████······
+  Sat  ························
+```
+
+### With a repo — ownership, AI defects, mergeable fixes
+
+```bash
+cloudlens findings --cur s3://... --repo . --invoices invoices.json --detail
+cloudlens report   --cur s3://... --repo . --out report.xlsx
+cloudlens fix      --cur s3://... --repo . --id gp2-to-gp3-001 --write
+```
+
+Attribution resolves ownership through a ten-rung ladder — code first, because
+git history outlives CloudTrail's 90-day window:
+
+```
+Attribution  92.4% of $1,091.56 traced to an owner
+│    1 │ infrastructure as code          │ $433.84 │ 53.2% │
+│    3 │ AWS-generated tag               │ $302.40 │ 37.1% │
+│    — │ no owner found                  │  $38.64 │  4.7% │
+```
+
+### In CI
+
+```bash
+cloudlens ci --cur s3://... --plan tfplan.json --repo . \
+             --max-monthly-increase 500
+```
+
+Posts a PR comment nothing else can produce — the cost of the change **at your
+rates**, plus existing waste attached to the code being touched.
+
+---
+
+## Commands
+
+| | |
+|---|---|
+| `scan` | Rate card and reconciliation |
+| `trends` · `profile` | What changed, what spiked, weekly usage rhythm |
+| `attribute` · `ask` · `answer` | Who owns what; ask a human; record the answer |
+| `findings` | Waste, priced and citing AWS best practices |
+| `aiscan` | LLM cost defects in source — unbounded loops, uncapped prompts |
+| `fix` · `tagplan` | Findings as mergeable diffs |
+| `ci` | Price a Terraform plan, comment on the PR |
+| `report` | Six-sheet spreadsheet for finance |
+
+---
+
+## Access
+
+Minimum is read on one S3 prefix. See [docs/SETUP.md](docs/SETUP.md); for client
+engagements see [docs/MULTI_CLIENT.md](docs/MULTI_CLIENT.md) and the
+self-expiring [onboarding stack](docs/onboarding-stack.yaml).
+
+No write action, anywhere. `fix --write` edits your local working copy so you
+can review it with `git diff`; it never calls a mutating AWS API.
+
+---
+
+## What it will not do
+
+Deliberate, and the reason to trust the numbers it does give:
+
+- **Won't price from a public price list** when it has never seen that usage
+  type in your account. It says `unpriced` and explains why.
+- **Won't claim a saving it can't replay** against your real line items. Those
+  say "estimate rather than a replay of history."
+- **Won't report a resource as idle** because it emits no activity data. Absence
+  of evidence is not evidence of idleness.
+- **Won't tell you to schedule** something with no stopped state.
+- **Won't reformat your Terraform** to change one attribute.
+- **Won't apply anything.** You merge.
+
+Confidence is stated on every figure — `measured`, `derived` or `bounded` — and
+never summed into one optimistic headline.
+
+---
+
+## Status
+
+253 tests. Full pipeline works end to end.
+
+**Validated against synthetic data only.** The fixture plants findings with
+known values and computes ground truth independently of the code under test, so
+the logic and arithmetic are sound. What that cannot prove is that a real AWS
+bill matches the assumptions — the reconciliation tolerance (0.5%), the
+Terraform-type-to-usage-type mapping, and the flow-log field casing are all
+calibrated against data I wrote.
+
+Running it against one real CUR is the highest-value next step, and the fastest
+way to find out which assumptions are wrong.
+
+```bash
+uv run pytest
+```
