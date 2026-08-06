@@ -383,6 +383,17 @@ def _assemble(
             ai.scan(repo), monthly_llm_spend=ai.llm_spend(store)
         )
 
+    # Usage-shape findings need no repo and no telemetry — they come from the
+    # hourly bill. This is what a first engagement can deliver before anyone
+    # has agreed to hand over source code.
+    from cloudlens.analyze import shape as shape_analysis
+
+    findings += shape_analysis.schedulable(
+        store,
+        attributions=coverage.attributions,
+        months=max(len(ingested.billing_periods), 1),
+    )
+
     if flow_path is not None:
         from cloudlens.analyze import edges
         from cloudlens.ingest import flowlogs
@@ -557,6 +568,93 @@ def aiscan(
             console.print(f"    · {item}")
         console.print(f"  [cyan]Fix:[/cyan] {issue.fix}")
         console.print(f"  [red]If we are wrong:[/red] {issue.failure_statement}")
+
+
+@app.command()
+def trends(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+    by: str = typer.Option("product_code", "--by", help="product_code | usage_type | region"),
+):
+    """What changed, what spiked, and what is new. Needs only the bill."""
+    from cloudlens.analyze import trends as analysis
+
+    with Store() as store:
+        with console.status("Reading CUR..."):
+            cur.ingest(store, cur_path, s3_region=s3_region)
+
+        totals = analysis.monthly_totals(store)
+        console.print("\n[bold]Spend by period[/bold]")
+        previous = None
+        for period, amount in totals:
+            change = (
+                f"  ({(amount - previous) / previous * 100:+.1f}%)"
+                if previous else ""
+            )
+            console.print(f"  {period}   {_money(amount):>14}{change}")
+            previous = amount
+
+        movers = analysis.movers(store, by=by)
+        if movers:
+            console.print(f"\n[bold]What moved[/bold] (by {by})")
+            for mover in movers:
+                colour = "red" if mover.delta > 0 else "green"
+                console.print(f"  [{colour}]{mover.describe()}[/{colour}]")
+
+        spikes = analysis.spikes(store)
+        console.print(f"\n[bold]Spikes[/bold]")
+        if spikes:
+            for spike in spikes[:10]:
+                console.print(f"  [red]{spike.describe()}[/red]")
+        else:
+            console.print("  [dim]None. No day broke its own trailing pattern.[/dim]")
+
+        arrivals = analysis.new_resources(store)
+        if arrivals:
+            console.print("\n[bold]New this period[/bold]")
+            for resource_id, product, cost, first_seen in arrivals[:10]:
+                console.print(
+                    f"  {_money(cost):>12}  {product or '—':<16} {resource_id}"
+                )
+
+
+@app.command()
+def profile(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    resource: str | None = typer.Option(None, "--resource", help="One resource id"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """Show the weekly usage rhythm, read from the hourly bill."""
+    from cloudlens.analyze import shape as analysis
+
+    with Store() as store:
+        with console.status("Reading CUR..."):
+            cur.ingest(store, cur_path, s3_region=s3_region)
+            profiles = analysis.profiles(store)
+
+    profiles = [p for p in profiles if p.active_hours > 0]
+    if resource:
+        profiles = [p for p in profiles if p.resource_id == resource]
+    if not profiles:
+        console.print(
+            "\n[yellow]No resource has both a provisioning and an activity "
+            "signal in this bill,[/yellow] so no shape can be derived. This is "
+            "a limit of the data, not a finding."
+        )
+        return
+
+    for item in profiles[:5]:
+        console.print(
+            f"\n[bold]{item.resource_id}[/bold]  {item.product_code or ''}"
+        )
+        console.print(
+            f"  billed {item.provisioned_hours:,.0f}h · active {item.active_hours:,}h "
+            f"· [yellow]{item.idle_fraction * 100:.0f}% idle[/yellow] · "
+            f"{_money(item.provisioned_cost)}"
+        )
+        console.print()
+        for line in analysis.render_heatmap(item).splitlines():
+            console.print(f"  {line}")
 
 
 @app.command()

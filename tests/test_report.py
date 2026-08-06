@@ -143,7 +143,7 @@ def test_attribution_sheet_carries_the_evidence(clean_report, tmp_path):
     assert "Evidence" in headers and "Rung" in headers and "Code path" in headers
 
     rows = list(sheet.iter_rows(min_row=2, values_only=True))
-    assert len(rows) == 7
+    assert len(rows) == 8
     by_resource = {row[0]: row for row in rows}
 
     ec2 = by_resource["i-0aaa1111"]

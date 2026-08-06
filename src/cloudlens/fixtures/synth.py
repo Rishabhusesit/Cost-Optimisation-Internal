@@ -140,6 +140,54 @@ def _daily(row: dict, period: str, days: int = DAYS_PER_PERIOD) -> list[dict]:
     return out
 
 
+def _shaped_rows(period: str) -> list[dict]:
+    """A resource provisioned 24/7 whose work happens only in business hours.
+
+    Emitted hourly, because that is the granularity a real CUR uses and the
+    granularity the shape analysis depends on. The NAT gateway is billed for
+    every hour of the month; its bytes move only on weekday afternoons.
+    """
+    import calendar
+    from datetime import date
+
+    year, month = int(period[:4]), int(period[5:7])
+    days = calendar.monthrange(year, month)[1]
+    rows: list[dict] = []
+
+    for day in range(1, days + 1):
+        weekday = date(year, month, day).weekday()  # 0 = Monday
+        for hour in range(24):
+            stamp = f"{period}-{day:02d}T{hour:02d}:00:00Z"
+
+            # Billed for existing, every hour without exception.
+            provisioned = _row(
+                period=period,
+                line_item_type="Usage",
+                product_code="AmazonEC2",
+                usage_type="NatGateway-Hours",
+                resource_id="nat-0shaped1",
+                usage_amount=1.0,
+                unblended=0.045,
+            )
+            provisioned["usage_start"] = stamp
+            rows.append(provisioned)
+
+            # Actually used only 09:00-17:59 on weekdays.
+            if weekday < 5 and 9 <= hour < 18:
+                active = _row(
+                    period=period,
+                    line_item_type="Usage",
+                    product_code="AmazonEC2",
+                    usage_type="NatGateway-Bytes",
+                    resource_id="nat-0shaped1",
+                    usage_amount=12.0,
+                    unblended=0.54,
+                )
+                active["usage_start"] = stamp
+                rows.append(active)
+    return rows
+
+
 def _period_rows(period: str) -> list[dict]:
     """One month of activity covering every awkward line item type.
 
@@ -153,6 +201,7 @@ def _period_rows(period: str) -> list[dict]:
             rows.extend(_daily(row, period))
         else:
             rows.append(row)
+    rows.extend(_shaped_rows(period))
     return rows
 
 
@@ -315,6 +364,12 @@ def _monthly_rows(period: str) -> list[dict]:
     ]
 
 
+# Generation is deterministic, and the hourly rows make it slow enough to
+# matter across a test suite that builds it a dozen times. Build once per
+# (dialect, periods) and copy thereafter.
+_CACHE: dict[tuple, tuple[Path, "GroundTruth"]] = {}
+
+
 def generate(
     out_dir: str | Path,
     *,
@@ -322,6 +377,31 @@ def generate(
     dialect: Dialect = Dialect.V2,
 ) -> tuple[Path, GroundTruth]:
     """Write a synthetic CUR and return its path plus the ground truth."""
+    import shutil
+
+    key = (dialect, periods)
+    out_dir = Path(out_dir)
+
+    if key in _CACHE:
+        cached_path, truth = _CACHE[key]
+        if cached_path.is_file():
+            out_dir.mkdir(parents=True, exist_ok=True)
+            destination = out_dir / cached_path.name
+            if destination.resolve() != cached_path.resolve():
+                shutil.copy2(cached_path, destination)
+            return destination, truth
+
+    path, truth = _build(out_dir, periods=periods, dialect=dialect)
+    _CACHE[key] = (path, truth)
+    return path, truth
+
+
+def _build(
+    out_dir: Path,
+    *,
+    periods: tuple[str, ...],
+    dialect: Dialect,
+) -> tuple[Path, GroundTruth]:
     import duckdb
 
     out_dir = Path(out_dir)

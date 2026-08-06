@@ -43,7 +43,7 @@ def test_detects_dialect(cur_fixture):
     _, ingested, _ = cur_fixture
     assert ingested.schema.dialect in (Dialect.V2, Dialect.LEGACY)
     # 9 daily usage types x 30 days + 6 monthly fee/tax/credit rows, x 2 periods
-    assert ingested.row_count == 552
+    assert ingested.row_count == 2421
     assert ingested.billing_periods == ["2026-06", "2026-07"]
 
 

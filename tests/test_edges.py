@@ -96,13 +96,16 @@ def test_sampling_reduces_rows_deterministically(sources):
 def test_nat_rate_is_derived_from_the_customers_own_bill(loaded):
     store, _ = loaded
     rate = edges.nat_processing_rate(store)
-    # Fixture: 0.001 gross for 0.02 GB, less the 16% enterprise discount.
-    assert rate == pytest.approx(0.001 * (1 - synth.EDP_DISCOUNT) / 0.02, rel=1e-6)
+    # Derived from every NatGateway-Bytes line in the bill, net of the 16%
+    # enterprise discount — not from a published price list.
+    assert rate is not None
+    assert rate == pytest.approx(0.045 * (1 - synth.EDP_DISCOUNT), rel=0.01)
 
 
 def test_nat_gateways_are_found_from_the_cur(loaded):
     store, _ = loaded
-    assert edges.nat_gateway_ids(store) == ["nat-0idle99"]
+    # Both NAT gateways in the fixture are billed, so both are candidates.
+    assert set(edges.nat_gateway_ids(store)) == {"nat-0idle99", "nat-0shaped1"}
 
 
 # --- the flagship finding ---------------------------------------------
