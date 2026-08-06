@@ -77,13 +77,14 @@ def test_the_more_fundamental_finding_wins(tmp_path):
     store.close()
 
 
-def test_suppression_explains_itself(tmp_path):
+def test_exhausted_budget_suppression_explains_itself(tmp_path):
+    """Equal precedence, no budget left: the reason is arithmetic."""
     store = _store(tmp_path, [("Amazon DynamoDB", "WriteCapacityUnit-Hrs", 3.87)])
     _, suppressed = dedupe.apply(store, [
-        _finding("dormant-001", "service-with-no-activity", 3.87,
-                 service="Amazon DynamoDB"),
-        _finding("free-001", "free-tier-marginal-overspill", 3.23,
+        _finding("free-001", "free-tier-marginal-overspill", 3.87,
                  usage_type="WriteCapacityUnit-Hrs"),
+        _finding("free-002", "free-tier-marginal-overspill", 3.23,
+                 usage_type="ReadCapacityUnit-Hrs"),
     ], months=1)
 
     assert "already fully claimed" in suppressed[0].reason
@@ -91,20 +92,38 @@ def test_suppression_explains_itself(tmp_path):
     store.close()
 
 
-def test_partial_overlap_is_trimmed_not_dropped(tmp_path):
-    """If room remains under the service's cost, keep the finding for what is left."""
+def test_equal_precedence_findings_are_trimmed_not_dropped(tmp_path):
+    """Two findings of the same kind can share a service; the second is
+    trimmed to what is left rather than suppressed."""
     store = _store(tmp_path, [("Amazon DynamoDB", "WriteCapacityUnit-Hrs", 10.0)])
 
     kept, _ = dedupe.apply(store, [
+        _finding("free-001", "free-tier-marginal-overspill", 8.0,
+                 usage_type="WriteCapacityUnit-Hrs"),
+        _finding("free-002", "free-tier-marginal-overspill", 5.0,
+                 usage_type="ReadCapacityUnit-Hrs"),
+    ], months=1)
+
+    assert sum(f.monthly_saving for f in kept) == pytest.approx(10.0)
+    trimmed = next(f for f in kept if f.id == "free-002")
+    assert trimmed.monthly_saving == pytest.approx(2.0)
+    store.close()
+
+
+def test_a_weaker_finding_is_suppressed_not_trimmed(tmp_path):
+    """Trimming would leave 'delete it' and 'resize it for the remaining
+    $0.46' side by side — contradictory advice dressed up as arithmetic."""
+    store = _store(tmp_path, [("Amazon DynamoDB", "WriteCapacityUnit-Hrs", 10.0)])
+
+    kept, suppressed = dedupe.apply(store, [
         _finding("dormant-001", "service-with-no-activity", 8.0,
                  service="Amazon DynamoDB"),
         _finding("free-001", "free-tier-marginal-overspill", 5.0,
                  usage_type="WriteCapacityUnit-Hrs"),
     ], months=1)
 
-    assert sum(f.monthly_saving for f in kept) == pytest.approx(10.0)
-    trimmed = next(f for f in kept if f.id == "free-001")
-    assert trimmed.monthly_saving == pytest.approx(2.0)
+    assert [f.id for f in kept] == ["dormant-001"]
+    assert "no point acting on this one" in suppressed[0].reason
     store.close()
 
 

@@ -79,10 +79,33 @@ def apply(
         group = sorted(group, key=lambda f: (_rank(f.rule_id), -f.monthly_saving))
         budget = spend.get(service)
         claimed = 0.0
+        winning_rank: int | None = None
 
         for finding in group:
             if finding.monthly_saving == 0:
                 kept.append(finding)          # headlines claim nothing
+                continue
+
+            rank = _rank(finding.rule_id)
+
+            # A less fundamental finding is suppressed outright once a stronger
+            # one has fired for this service — not trimmed to the leftover
+            # budget. Trimming would leave "delete it" and "resize it for the
+            # remaining $0.46" side by side, which is contradictory advice
+            # dressed up as arithmetic.
+            if winning_rank is not None and rank > winning_rank:
+                suppressed.append(
+                    Suppression(
+                        finding_id=finding.id,
+                        superseded_by=kept[-1].id if kept else "a stronger finding",
+                        reason=(
+                            f"A more fundamental finding already applies to "
+                            f"{service}. There is no point acting on this one "
+                            "as well, and counting both would claim the same "
+                            "money twice."
+                        ),
+                    )
+                )
                 continue
 
             if budget is not None and claimed + finding.monthly_saving > budget + 0.01:
@@ -108,6 +131,7 @@ def apply(
                 finding = replace(finding, monthly_saving=remaining)
 
             claimed += finding.monthly_saving
+            winning_rank = rank if winning_rank is None else winning_rank
             kept.append(finding)
 
     kept.sort(key=lambda f: f.priority, reverse=True)
