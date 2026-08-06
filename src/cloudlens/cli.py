@@ -239,6 +239,119 @@ def attribute(
             console.print(f"  • {provenance.question_for(attribution)}")
 
 
+@app.command()
+def ask(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+    limit: int = typer.Option(10, "--limit"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """List the resources still needing a human, worst offenders first."""
+    from cloudlens.model import inventory, provenance
+    from cloudlens.ownership import answers
+
+    with Store() as store:
+        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+        coverage = provenance.attribute(
+            inventory.build(store, ingested.schema),
+            repo_root=repo,
+            unallocated_pool=inventory.unattributed_spend(store),
+        )
+
+    pending = coverage.unattributed[:limit]
+    if not pending:
+        console.print("\n[green]Nothing to ask.[/green] Every resource has an owner.")
+        return
+
+    total = sum(a.cost for a in coverage.unattributed)
+    console.print(
+        f"\n[bold]{len(coverage.unattributed)} resource(s) without an owner[/bold] "
+        f"— {_money(total)} of spend\n"
+    )
+    for attribution in pending:
+        console.print(f"  • {provenance.question_for(attribution)}")
+        console.print(
+            f"    [dim]cloudlens answer --repo {repo} "
+            f"--resource {attribution.resource.resource_id} --team TEAM[/dim]\n"
+        )
+
+    file = answers.load(repo)
+    console.print(f"[dim]Answers are recorded in {file.path} and committed with your code.[/dim]")
+
+
+@app.command()
+def answer(
+    resource: str = typer.Option(..., "--resource", help="Resource id or ARN"),
+    team: str | None = typer.Option(None, "--team"),
+    owner: str | None = typer.Option(None, "--owner"),
+    environment: str | None = typer.Option(None, "--environment"),
+    note: str | None = typer.Option(None, "--note"),
+    by: str | None = typer.Option(None, "--by", help="Who answered"),
+    rule: bool = typer.Option(
+        False, "--rule", help="Treat --resource as a glob covering many resources"
+    ),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+):
+    """Record who owns a resource. Written to the repo, not a database."""
+    from cloudlens.ownership import answers
+
+    if not any((team, owner, environment)):
+        console.print("[red]Give at least one of --team, --owner or --environment.[/red]")
+        raise typer.Exit(1)
+
+    file = answers.load(repo)
+    if rule:
+        file.add_rule(
+            answers.Rule(
+                match=resource, team=team, owner=owner,
+                environment=environment, note=note,
+            )
+        )
+        what = f"rule [cyan]{resource}[/cyan]"
+    else:
+        file.record(
+            resource, team=team, owner=owner, environment=environment,
+            note=note, answered_by=by,
+        )
+        what = f"[cyan]{resource}[/cyan]"
+
+    path = file.save()
+    console.print(f"\nRecorded {what} → {path}")
+    console.print("[dim]Commit this file: the answer outlives any dashboard.[/dim]")
+
+
+@app.command()
+def tagplan(
+    cur_path: str = typer.Option(..., "--cur", help="CUR location"),
+    repo: Path = typer.Option(Path("."), "--repo", help="Repo root"),
+    out: Path | None = typer.Option(None, "--out", help="Write Markdown here"),
+    s3_region: str = typer.Option("us-east-1", "--s3-region"),
+):
+    """Turn recorded answers into changes you can apply. Nothing is applied."""
+    from cloudlens.model import inventory, provenance
+    from cloudlens.ownership import answers, plan
+
+    with Store() as store:
+        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+        ownership = answers.load(repo)
+        coverage = provenance.attribute(
+            inventory.build(store, ingested.schema),
+            repo_root=repo,
+            unallocated_pool=inventory.unattributed_spend(store),
+            ownership=ownership,
+        )
+
+    changes = plan.build(coverage.attributions, ownership, repo_root=repo)
+    rendered = plan.render(changes)
+
+    if out:
+        out.parent.mkdir(parents=True, exist_ok=True)
+        out.write_text(rendered)
+        console.print(f"\nTagging plan written to {out} ({len(changes)} change(s))")
+    else:
+        console.print(rendered)
+
+
 def _assemble(
     store: Store, cur_path: str, repo: Path | None, invoices: Path | None,
     s3_region: str, tolerance: float,

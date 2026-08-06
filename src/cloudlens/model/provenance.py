@@ -24,6 +24,8 @@ from pathlib import Path
 
 from cloudlens.code import git, terraform
 from cloudlens.model.inventory import Resource
+from cloudlens.ownership import answers
+from cloudlens.ownership.answers import OwnershipFile
 
 
 class Rung(IntEnum):
@@ -139,6 +141,7 @@ def attribute(
     *,
     repo_root: str | Path | None = None,
     unallocated_pool: float = 0.0,
+    ownership: OwnershipFile | None = None,
 ) -> Coverage:
     """Walk the ladder for every resource."""
     index = None
@@ -149,9 +152,12 @@ def attribute(
         index = terraform.build_index(repo)
         codeowners = git.load_codeowners(repo)
 
+    if ownership is None:
+        ownership = answers.load(repo)
+
     return Coverage(
         attributions=[
-            _attribute_one(r, index, codeowners, repo) for r in resources
+            _attribute_one(r, index, codeowners, repo, ownership) for r in resources
         ],
         unallocated_pool=unallocated_pool,
     )
@@ -162,45 +168,65 @@ def _attribute_one(
     index: terraform.CodeIndex | None,
     codeowners: git.CodeOwners,
     repo: Path | None,
+    ownership: OwnershipFile,
 ) -> Attribution:
+    # The code location is resolved first regardless of which rung ends up
+    # answering. Ownership and *where to change it* are different questions: a
+    # human may tell us who owns a resource, but only the code join can say
+    # which file to edit — and without that we would emit an out-of-band CLI
+    # command for something that is sitting in Terraform.
+    located = _locate_in_code(resource, index, codeowners, repo)
+
+    # --- rung 10, checked first: a human already told us ---------------
+    # Rung numbers order rungs by *cost to obtain*, not by reliability. A
+    # recorded answer was the most expensive to get and is the most reliable,
+    # so it is consulted before any inference and never re-asked.
+    recorded = ownership.resolve(resource.resource_id)
+    if recorded is not None:
+        entry, how = recorded
+        evidence = [f"ownership file: {how}"]
+        if getattr(entry, "answered_by", None):
+            evidence.append(f"answered by {entry.answered_by}")
+        if entry.note:
+            evidence.append(entry.note)
+        if located:
+            evidence.append(f"declared at {located.code_path}:{located.code_line}")
+        return Attribution(
+            resource=resource,
+            rung=Rung.ASK_HUMAN,
+            owner=entry.owner,
+            team=entry.team,
+            evidence=evidence,
+            code_path=located.code_path if located else None,
+            code_line=located.code_line if located else None,
+            terraform_address=located.address if located else None,
+        )
+
     # --- rung 1: infrastructure as code --------------------------------
-    if index is not None:
-        hit = index.lookup(resource.resource_id)
-        if hit is not None:
-            state, declaration = hit
-            evidence = [f"terraform state: {state.address}"]
-            code_path = code_line = None
-            team = owner = None
+    if located is not None:
+        owner = located.owner
+        evidence = list(located.evidence)
 
-            if declaration is not None:
-                relative = _relative(declaration.file, repo)
-                code_path, code_line = relative, declaration.line
-                evidence.append(f"declared at {relative}:{declaration.line}")
+        # Blame is only worth the subprocess when nothing cheaper named an owner.
+        if owner is None and located.declaration and repo and git.is_repo(repo):
+            authorship = git.blame(repo, located.declaration.file, located.code_line)
+            if authorship and authorship.author:
+                owner = authorship.author
+                evidence.append(
+                    f"last changed by {authorship.author}"
+                    + (f" in {authorship.commit}" if authorship.commit else "")
+                )
 
-                owners = codeowners.owners_for(relative)
-                if owners:
-                    team = owners[0]
-                    evidence.append(f"CODEOWNERS: {' '.join(owners)}")
-
-                if repo and git.is_repo(repo):
-                    authorship = git.blame(repo, declaration.file, declaration.line)
-                    if authorship and authorship.author:
-                        owner = authorship.author
-                        evidence.append(
-                            f"last changed by {authorship.author}"
-                            + (f" in {authorship.commit}" if authorship.commit else "")
-                        )
-
-            return Attribution(
-                resource=resource,
-                rung=Rung.IAC,
-                owner=owner,
-                team=team,
-                evidence=evidence,
-                code_path=code_path,
-                code_line=code_line,
-                terraform_address=state.address,
-            )
+        return Attribution(
+            resource=resource,
+            rung=Rung.IAC,
+            owner=owner,
+            team=located.team,
+            evidence=evidence,
+            code_path=located.code_path,
+            code_line=located.code_line,
+            terraform_address=located.address,
+        )
 
     # --- rung 2: CloudFormation stack ----------------------------------
     stack = resource.tags.get("aws:cloudformation-stack-name")
@@ -248,6 +274,58 @@ def _attribute_one(
             if resource.first_seen
             else []
         ),
+    )
+
+
+@dataclass(frozen=True)
+class _Located:
+    """Where a resource is declared, independent of who owns it."""
+
+    address: str
+    declaration: terraform.Declaration | None
+    code_path: str | None
+    code_line: int | None
+    team: str | None
+    owner: str | None
+    evidence: list[str]
+
+
+def _locate_in_code(
+    resource: Resource,
+    index: terraform.CodeIndex | None,
+    codeowners: git.CodeOwners,
+    repo: Path | None,
+) -> _Located | None:
+    """Resolve a resource to its declaration, without running git blame."""
+    if index is None:
+        return None
+    hit = index.lookup(resource.resource_id)
+    if hit is None:
+        return None
+
+    state, declaration = hit
+    evidence = [f"terraform state: {state.address}"]
+    code_path = code_line = None
+    team = None
+
+    if declaration is not None:
+        code_path = _relative(declaration.file, repo)
+        code_line = declaration.line
+        evidence.append(f"declared at {code_path}:{code_line}")
+
+        owners = codeowners.owners_for(code_path)
+        if owners:
+            team = owners[0]
+            evidence.append(f"CODEOWNERS: {' '.join(owners)}")
+
+    return _Located(
+        address=state.address,
+        declaration=declaration,
+        code_path=code_path,
+        code_line=code_line,
+        team=team,
+        owner=None,
+        evidence=evidence,
     )
 
 
