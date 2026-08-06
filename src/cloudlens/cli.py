@@ -383,6 +383,11 @@ def tagplan(
         console.print(rendered)
 
 
+def _complete_periods(store: Store):
+    from cloudlens.analyze import trends
+    return [(p, total, c) for p, total, c in trends.period_summary(store) if c]
+
+
 def _assemble(
     store: Store, cur_path: str | None, repo: Path | None, invoices: Path | None,
     s3_region: str, tolerance: float, flow_path: str | None = None,
@@ -417,6 +422,19 @@ def _assemble(
 
         findings += ai.to_findings(
             ai.scan(repo), monthly_llm_spend=ai.llm_spend(store)
+        )
+
+    # Free Tier allowances are not in the bill, so a small charge sitting just
+    # over one is invisible without them. Free to fetch, and skipped silently
+    # if the permission is absent.
+    from cloudlens.analyze import freetier as freetier_analysis
+    from cloudlens.collect import freetier as freetier_collect
+
+    allowances = freetier_collect.fetch(profile=profile)
+    if allowances:
+        findings += freetier_analysis.analyse(
+            store, allowances,
+            months=max(len([p for p, _, c in _complete_periods(store)]), 1),
         )
 
     # Usage-shape findings need no repo and no telemetry — they come from the
@@ -705,6 +723,61 @@ def profile(
         console.print()
         for line in analysis.render_heatmap(item).splitlines():
             console.print(f"  {line}")
+
+
+@app.command()
+def freetier(
+    profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
+    region: str = typer.Option("us-east-1", "--region"),
+):
+    """Free Tier allowances, and how close this account is to each."""
+    from cloudlens.collect import freetier as collect
+
+    with console.status("Reading Free Tier allowances..."):
+        allowances = collect.fetch(profile=profile, region=region)
+
+    if not allowances:
+        console.print(
+            "\n[yellow]No Free Tier data.[/yellow] Either this account has no "
+            "allowances in use, or `freetier:GetFreeTierUsage` is not permitted."
+        )
+        return
+
+    summary = collect.summarise(allowances)
+    console.print(
+        f"\n[bold]Free Tier[/bold]  {summary['total']} allowance(s) in use · "
+        f"{summary['always_free']} always free · "
+        f"{summary['twelve_months']} expiring · "
+        f"{summary['exceeded']} exceeded"
+    )
+    if summary["twelve_months"]:
+        console.print(
+            "[red]Some allowances are 12-month rather than always-free[/red] — "
+            "that usage costs nothing today and full price on the anniversary."
+        )
+
+    table = Table(header_style="bold")
+    table.add_column("Used", justify="right")
+    table.add_column("Service")
+    table.add_column("Usage type")
+    table.add_column("Of allowance", justify="right")
+    table.add_column("Kind")
+
+    for a in allowances:
+        pct = a.fraction_used * 100
+        colour = "red" if a.exceeded else "yellow" if a.approaching else "green"
+        table.add_row(
+            f"[{colour}]{pct:.0f}%[/{colour}]",
+            a.service[:24],
+            a.usage_type[:32],
+            f"{a.used:,.0f} / {a.limit:,.0f} {a.unit[:12]}",
+            a.kind,
+        )
+    console.print(table)
+    console.print(
+        "\n[dim]Usage just over an allowance is the cheapest saving there is: "
+        "the whole charge disappears when it drops back under.[/dim]"
+    )
 
 
 @app.command()
