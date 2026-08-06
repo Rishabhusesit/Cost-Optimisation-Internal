@@ -547,6 +547,16 @@ def _assemble(
                 f"{', '.join(logs.missing_fields)}.[/yellow] Edge costs cannot "
                 "be computed — these fields are opt-in when the log is created."
             )
+    # Analyzers run independently, so the same spend can be claimed twice.
+    # A service's findings must never sum to more than the service costs.
+    from cloudlens.analyze import dedupe
+
+    findings, suppressed = dedupe.apply(
+        store, findings, months=max(len(_complete_periods(store)), 1)
+    )
+    for item in suppressed:
+        console.print(f"[dim]suppressed {item.finding_id}: {item.reason}[/dim]")
+
     expected = json.loads(invoices.read_text()) if invoices else None
 
     # Replay each finding against the real bill. A saving proved against
