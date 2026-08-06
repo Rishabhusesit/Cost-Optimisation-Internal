@@ -51,11 +51,13 @@ discrepancy instead of a savings figure.
 
 ```bash
 git clone <repo> && cd cloudlens
-uv sync                    # or: pip install -e .
+uv sync --extra dev        # or: pip install -e ".[dev]"
 uv run cloudlens demo
+uv run pytest
 ```
 
-Python 3.11+. Four dependencies: duckdb, boto3, rich, typer, openpyxl.
+Python 3.11+. Five dependencies: duckdb, boto3, rich, typer, openpyxl.
+The lockfile is committed, so installs are reproducible.
 
 ---
 
@@ -173,7 +175,3 @@ calibrated against data I wrote.
 
 Running it against one real CUR is the highest-value next step, and the fastest
 way to find out which assumptions are wrong.
-
-```bash
-uv run pytest
-```
