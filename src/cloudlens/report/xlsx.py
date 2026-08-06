@@ -110,6 +110,11 @@ def _summary(book: Workbook, report: Report) -> None:
             "Saving range (worst / best)",
             f"{report.saving_bounds[0]:,.2f} - {report.saving_bounds[1]:,.2f}",
         ),
+        (
+            "Proved against the real bill",
+            f"{report.proved_monthly_saving:,.2f} "
+            f"({report.proved_count} of {len(report.findings)} findings replayed)",
+        ),
         ("Spend with an owner", f"{report.attributed_fraction * 100:.1f}%"),
         ("Spend without an owner", f"{report.unattributed_cost:,.2f}"),
         (
@@ -205,6 +210,7 @@ def _findings(book: Workbook, report: Report) -> None:
         Column("Rollback", 50),
         Column("If we are wrong", 60),
         Column("Evidence", 90),
+        Column("Replayed against the real bill", 90),
     ]
     sheet = _sheet(book, "Findings", columns)
 
@@ -229,14 +235,24 @@ def _findings(book: Workbook, report: Report) -> None:
                 finding.rollback,
                 finding.failure_statement,
                 " | ".join(finding.evidence),
+                _replay_text(report, finding),
             ],
         )
-        for column_index in (12, 13, 14, 15, 16):
+        for column_index in (12, 13, 14, 15, 16, 17):
             sheet.cell(row=row, column=column_index).alignment = Alignment(wrap_text=True)
         if finding.confidence.value == "bounded":
             sheet.cell(row=row, column=6).fill = WARN_FILL
         if finding.risk.value in ("medium", "high"):
             sheet.cell(row=row, column=7).fill = WARN_FILL
+
+
+def _replay_text(report: Report, finding) -> str:
+    replay = report.backtests.get(finding.id)
+    if replay is None:
+        return ""
+    if not replay.ran:
+        return replay.unavailable or ""
+    return " ".join([replay.narrative(), *replay.caveats])
 
 
 def _attribution(book: Workbook, report: Report) -> None:

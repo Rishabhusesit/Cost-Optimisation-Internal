@@ -54,6 +54,7 @@ class Rule:
     evidence: list[str] = field(default_factory=list)
     enabled: bool = True
     patch: dict | None = None
+    counterfactual: dict | None = None
 
     @classmethod
     def from_dict(cls, data: dict, *, source: Path) -> "Rule":
@@ -84,6 +85,7 @@ class Rule:
             evidence=list(data.get("evidence", [])),
             enabled=data.get("enabled", True),
             patch=data.get("patch"),
+            counterfactual=data.get("counterfactual"),
         )
 
 
@@ -192,7 +194,15 @@ def _run_rule(
                 team=attribution.team if attribution else None,
                 code_path=attribution.code_path if attribution else None,
                 code_line=attribution.code_line if attribution else None,
-                detail={**values, "_patch": rule.patch} if rule.patch else values,
+                detail={
+                    **values,
+                    **({"_patch": rule.patch} if rule.patch else {}),
+                    **(
+                        {"_counterfactual": rule.counterfactual}
+                        if rule.counterfactual
+                        else {}
+                    ),
+                },
             )
         )
     return findings

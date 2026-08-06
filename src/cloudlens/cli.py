@@ -402,6 +402,13 @@ def _assemble(
             )
     expected = json.loads(invoices.read_text()) if invoices else None
 
+    # Replay each finding against the real bill. A saving proved against
+    # history is worth more than any number of confident estimates.
+    from cloudlens.analyze import backtest
+
+    card = ratecard.derive(store)
+    backtests = backtest.run_all(store, findings, card)
+
     return report_model.build(
         cur_source=cur_path,
         cur_dialect=ingested.schema.dialect.value,
@@ -410,11 +417,12 @@ def _assemble(
         reconciliation=reconcile.reconcile(
             store, expected_totals=expected, tolerance=tolerance
         ),
-        rate_card=ratecard.derive(store),
+        rate_card=card,
         coverage=coverage,
         effective_discount=ratecard.effective_discount(store),
         repo_root=str(repo) if repo else None,
         findings=findings,
+        backtests=backtests,
     )
 
 
@@ -489,6 +497,11 @@ def _print_findings(built, *, top: int, detail: bool) -> None:
             console.print(f"  [dim]{finding.citation} · {finding.location}[/dim]")
             for item in finding.evidence:
                 console.print(f"    · {item}")
+            replay = built.backtests.get(finding.id)
+            if replay is not None and replay.ran:
+                console.print(f"  [green]Replayed:[/green] {replay.narrative()}")
+                for note in replay.caveats:
+                    console.print(f"    [dim]{note}[/dim]")
             console.print(f"  [cyan]Fix:[/cyan] {finding.fix}")
             console.print(f"  [yellow]Blast radius:[/yellow] {finding.blast_radius}")
             console.print(f"  [yellow]Rollback:[/yellow] {finding.rollback}")

@@ -33,6 +33,8 @@ evidence = [
 ]
 fix = "Release the address, or attach it to the instance it was reserved for."
 patch = { kind = "command", command = "aws ec2 release-address --allocation-id {resource_id}" }
+# Replay: these line items simply would not have been billed.
+counterfactual = { kind = "remove", match = "usage_type LIKE '%ElasticIP:IdleAddress%' AND resource_id = '{resource_id}'" }
 blast_radius = "Anything hard-coded to this IP loses it permanently — released addresses are not recoverable."
 rollback = "None. Allocation is instant but you will receive a different address."
 failure_statement = "If this address is reserved for a planned cutover or allow-listed by a third party, releasing it breaks that integration."
@@ -68,6 +70,9 @@ evidence = [
 ]
 fix = "Modify the volume type to gp3. The change is in-place and needs no downtime."
 patch = { kind = "attribute", attribute = "type", from = "gp2", to = "gp3" }
+# Replay at the account's own gp3 rate when it has one; otherwise the published
+# ratio applied to its observed gp2 rate, which the backtest labels as derived.
+counterfactual = { kind = "reprice", match = "usage_type LIKE '%EBS:VolumeUsage.gp2%' AND resource_id = '{resource_id}'", to_usage_type = "EBS:VolumeUsage.gp3", from_usage_type = "EBS:VolumeUsage.gp2", fallback_ratio = 0.8 }
 blast_radius = "None for storage. Volumes relying on gp2 burst credits above 3,000 IOPS need provisioned IOPS set explicitly."
 rollback = "Modify the volume back to gp2. Also in-place."
 failure_statement = "If this volume depends on gp2 burst behaviour beyond gp3's baseline, throughput drops until IOPS are provisioned."
@@ -106,6 +111,7 @@ evidence = [
     "A NAT Gateway costs its hourly rate whether or not anything routes through it",
 ]
 fix = "Delete the NAT Gateway and its route table entries, or consolidate to one gateway shared across subnets."
+counterfactual = { kind = "remove", match = "usage_type LIKE '%NatGateway%' AND resource_id = '{resource_id}'" }
 blast_radius = "Every private subnet routing through this gateway loses outbound internet access."
 rollback = "Recreate the gateway and restore the route. Takes minutes, but the address changes."
 failure_statement = "If a workload in this VPC makes outbound calls only rarely — a monthly job, a failover path — deleting the gateway breaks it the next time it runs."

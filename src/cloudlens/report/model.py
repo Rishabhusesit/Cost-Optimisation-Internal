@@ -41,7 +41,17 @@ class Report:
     effective_discount: float | None
     repo_root: str | None
     findings: list[Finding] = field(default_factory=list)
+    backtests: dict = field(default_factory=dict)
     caveats: list[Caveat] = field(default_factory=list)
+
+    @property
+    def proved_monthly_saving(self) -> float:
+        """Savings replayed against the real bill, not estimated."""
+        return sum(b.monthly_saved for b in self.backtests.values() if b.ran)
+
+    @property
+    def proved_count(self) -> int:
+        return sum(1 for b in self.backtests.values() if b.ran)
 
     # --- savings ------------------------------------------------------
 
@@ -195,8 +205,10 @@ def build(
     effective_discount: float | None,
     repo_root: str | None,
     findings: list[Finding] | None = None,
+    backtests: dict | None = None,
 ) -> Report:
     findings = findings or []
+    backtests = backtests or {}
     caveats: list[Caveat] = []
 
     if reconciliation.verdict is Verdict.FAIL:
@@ -267,5 +279,6 @@ def build(
         effective_discount=effective_discount,
         repo_root=repo_root,
         findings=findings,
+        backtests=backtests,
         caveats=caveats,
     )
