@@ -6,8 +6,24 @@ actual invoice**, and delivered as **changes you can merge**.
 Runs on your machine. Reads your bill and your code. Sends nothing anywhere.
 
 ```bash
-uv run cloudlens demo      # no AWS account needed
+cloudlens check --profile your-aws-profile
 ```
+
+```
+About $210.44 a month.
+$141.26 a month looks avoidable (67% of the bill).
+
+$137.39/month — Client VPN endpoint billed continuously with nobody connecting
+  Why: 4,656 endpoint-hours billed, with 0.0 connection-hours
+  Do:  Delete the endpoint, or disassociate its subnets.
+  Risk if wrong: A VPN kept for break-glass access is unused by design.
+
+$3.23/month — Amazon DynamoDB is just over its free allowance
+  Why: 24,056 unit-hours billed against a free allowance of 18,600
+  Do:  Reduce to 18,600 or below and the charge disappears entirely.
+```
+
+That is the whole product. Everything below is optional depth.
 
 ---
 
@@ -121,6 +137,7 @@ rates**, plus existing waste attached to the code being touched.
 
 | | |
 |---|---|
+| `check` | **Start here.** What is wasting money, in plain English |
 | `scan` | Rate card and reconciliation |
 | `trends` · `profile` | What changed, what spiked, weekly usage rhythm |
 | `attribute` · `ask` · `answer` | Who owns what; ask a human; record the answer |

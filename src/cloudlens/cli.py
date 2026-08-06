@@ -29,6 +29,55 @@ def _money(x: float) -> str:
 
 
 @app.command()
+def check(
+    profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
+    cur_path: str | None = typer.Option(
+        None, "--cur", help="Billing export, if you have one. Otherwise skip it."
+    ),
+    repo: Path | None = typer.Option(None, "--repo", help="Repo, if you have one"),
+):
+    """What is wasting money on this account. One command, plain answer."""
+    with Store() as store:
+        with console.status("Looking..."):
+            built = _assemble(
+                store, cur_path, repo, None, "us-east-1",
+                reconcile.DEFAULT_TOLERANCE, None,
+                cost_explorer=not cur_path, profile=profile,
+            )
+            spend = sum(
+                total for _, total, complete in _complete_periods(store) if complete
+            ) / max(len(_complete_periods(store)), 1)
+
+    findings = [f for f in built.findings if f.monthly_saving > 0]
+    total = sum(f.monthly_saving for f in findings)
+
+    console.print(f"\n[bold]About {_money(spend)} a month.[/bold]")
+
+    if not findings:
+        console.print("Nothing obviously wasteful found.")
+        console.print(
+            "[dim]That is not the same as nothing being wasteful — run "
+            "`cloudlens coverage` to see what was never examined.[/dim]"
+        )
+        return
+
+    console.print(
+        f"[bold green]{_money(total)} a month looks avoidable[/bold green] "
+        f"({total / spend * 100:.0f}% of the bill).\n"
+    )
+
+    for finding in findings:
+        console.print(f"[bold]{_money(finding.monthly_saving)}/month[/bold] — {finding.title}")
+        console.print(f"  Why: {finding.evidence[0]}")
+        console.print(f"  Do:  {finding.fix}")
+        console.print(f"  [dim]Risk if wrong: {finding.failure_statement}[/dim]\n")
+
+    console.print(
+        "[dim]Nothing has been changed. These are suggestions.[/dim]"
+    )
+
+
+@app.command()
 def scan(
     cur_path: str | None = typer.Option(
         None, "--cur", help="CUR location: local path, glob, or s3://bucket/prefix"
