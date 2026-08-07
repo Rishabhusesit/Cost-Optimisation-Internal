@@ -33,6 +33,10 @@ def _money(x: float) -> str:
 # findings beneath them, so adding both would count it twice.
 HEADLINE_RULES = frozenset({"account-appears-dormant", "free-tier-expiry"})
 
+# Stand-ins a rule uses when the bill has no resource id to group by. They are
+# not identifiers and must not be shown as though they were.
+PLACEHOLDER_IDS = frozenset({"account-wide", "(none)", ""})
+
 
 @app.command()
 def check(
@@ -114,7 +118,10 @@ def check(
         # Two findings can share a title and be different resources — a Client
         # VPN endpoint bills per subnet association, so an idle one appears
         # once per association. Naming the resource is what tells them apart.
-        if finding.resource_id:
+        # Some rules group by resource and fall back to a placeholder when the
+        # bill carries no resource id. Printing "account-wide" in the slot
+        # where an ARN goes reads like a resource that does not exist.
+        if finding.resource_id and finding.resource_id not in PLACEHOLDER_IDS:
             shown = finding.resource_id
             if len(shown) > 72:
                 shown = "…" + shown[-71:]
@@ -1182,6 +1189,82 @@ def report(
         console.print(f"  [{colour}]{caveat.severity}:[/{colour}] {caveat.message}")
     if not built.caveats:
         console.print("  [green]No caveats — reconciled, rates measured, code read.[/green]")
+
+
+@app.command()
+def install(
+    skills_dir: Path = typer.Option(
+        Path.home() / ".claude" / "skills", "--skills-dir",
+        help="Where Claude Code looks for skills.",
+    ),
+    mcp_config: Path | None = typer.Option(
+        None, "--mcp-config", help="Write the MCP entry into this file too."
+    ),
+    source: str = typer.Option(
+        "", "--from",
+        help="Where others should install from, e.g. git+https://github.com/org/cloudlens",
+    ),
+):
+    """Install the Claude skill and print the MCP config to share.
+
+    Everything ships inside the package, so someone can run this straight from
+    a git URL with nothing checked out.
+    """
+    from importlib import resources
+
+    target = skills_dir / "cloudlens"
+    target.mkdir(parents=True, exist_ok=True)
+
+    skill = resources.files("cloudlens.assets").joinpath("SKILL.md").read_text()
+    (target / "SKILL.md").write_text(skill)
+    console.print(f"[green]Skill installed[/green] → {target / 'SKILL.md'}")
+
+    # Default to however this process was started, so the printed config
+    # reproduces the thing that just worked rather than a guess.
+    origin = source or _install_origin()
+    entry = {
+        "mcpServers": {
+            "cloudlens": {
+                "command": "uvx",
+                "args": ["--from", origin, "cloudlens-mcp"],
+            }
+        }
+    }
+    if not origin.startswith("git+") and not source:
+        entry["mcpServers"]["cloudlens"] = {
+            "command": "uv",
+            "args": ["run", "--directory", origin, "cloudlens-mcp"],
+        }
+
+    rendered = json.dumps(entry, indent=2)
+    if mcp_config:
+        existing = {}
+        if mcp_config.is_file():
+            try:
+                existing = json.loads(mcp_config.read_text())
+            except json.JSONDecodeError:
+                console.print(f"[red]{mcp_config} is not valid JSON.[/red]")
+                raise typer.Exit(1)
+        existing.setdefault("mcpServers", {}).update(entry["mcpServers"])
+        mcp_config.parent.mkdir(parents=True, exist_ok=True)
+        mcp_config.write_text(json.dumps(existing, indent=2) + "\n")
+        console.print(f"[green]MCP server added[/green] → {mcp_config}")
+    else:
+        console.print("\nAdd this to .mcp.json (Claude Code) or "
+                      ".cursor/mcp.json (Cursor):\n")
+        console.print(rendered)
+
+    console.print("\n[dim]Restart Claude Code or Cursor to pick it up.[/dim]")
+
+
+def _install_origin() -> str:
+    """Where this copy came from, so the printed config reproduces it."""
+    import cloudlens
+
+    root = Path(cloudlens.__file__).resolve().parents[2]
+    if (root / ".git").exists():
+        return str(root)
+    return "git+https://github.com/YOUR-ORG/cloudlens"
 
 
 @app.command()
