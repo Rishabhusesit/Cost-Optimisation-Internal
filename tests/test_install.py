@@ -30,13 +30,36 @@ def test_install_writes_the_skill_where_claude_looks(tmp_path):
     assert (tmp_path / "cloudlens" / "SKILL.md").read_text().startswith("---")
 
 
-def test_install_prints_a_config_that_can_be_pasted(tmp_path):
-    result = runner.invoke(
-        app,
-        ["install", "--skills-dir", str(tmp_path), "--from", "git+https://x/y"],
-    )
+def _printed_entry(result):
     body = result.output[result.output.index("{"):result.output.rindex("}") + 1]
-    entry = json.loads(body)["mcpServers"]["cloudlens"]
+    return json.loads(body)["mcpServers"]["cloudlens"]
+
+
+def test_the_default_config_is_installable_by_anyone(tmp_path):
+    # The whole point of a config is that it can be pasted. One that names a
+    # directory on the machine that generated it cannot be.
+    result = runner.invoke(app, ["install", "--skills-dir", str(tmp_path)])
+    entry = _printed_entry(result)
+
+    assert entry == {"command": "uvx", "args": ["cloudlens-mcp@latest"]}
+    assert str(tmp_path) not in json.dumps(entry)
+
+
+def test_local_points_at_the_working_copy(tmp_path):
+    entry = _printed_entry(
+        runner.invoke(app, ["install", "--skills-dir", str(tmp_path), "--local"])
+    )
+    assert entry["command"] == "uv"
+    assert "--directory" in entry["args"]
+
+
+def test_from_overrides_the_source(tmp_path):
+    entry = _printed_entry(
+        runner.invoke(
+            app,
+            ["install", "--skills-dir", str(tmp_path), "--from", "git+https://x/y"],
+        )
+    )
     assert entry["command"] == "uvx"
     assert "git+https://x/y" in entry["args"]
 

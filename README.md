@@ -70,7 +70,7 @@ discrepancy instead of a savings figure.
 Nothing to install:
 
 ```bash
-uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens check --profile prod
+uvx cloudlens-mcp check --profile prod
 ```
 
 Or clone it, to run the tests or work on it:
@@ -170,21 +170,21 @@ Two ways, both read-only.
   "mcpServers": {
     "cloudlens": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/ashwinikumar251-work/cloudlens", "cloudlens-mcp"],
+      "args": ["cloudlens-mcp@latest"],
       "env": { "AWS_PROFILE": "your-readonly-profile" }
     }
   }
 }
 ```
 
-**Nothing to clone and nothing to install.** `uvx` fetches the repo, builds it
-in a throwaway environment and runs it. Same for the CLI:
+**Nothing to clone and nothing to install.** `uvx` fetches the package, builds
+a throwaway environment and runs it. Same for the CLI:
 
 ```bash
-uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens check --profile prod
+uvx cloudlens-mcp check --profile prod
 ```
 
-Pin a revision with `@tag` or `@sha` when you want reproducibility.
+Replace `@latest` with `==0.1.0` when you want a pinned version.
 
 Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 `free_tier_status`, `show_fix`, `capabilities`.
@@ -192,7 +192,7 @@ Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 **Skill.** One command, which also has nothing to clone:
 
 ```bash
-uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens install
+uvx cloudlens-mcp install
 ```
 
 It writes the skill to `~/.claude/skills/cloudlens/` and prints the MCP entry

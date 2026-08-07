@@ -1202,13 +1202,17 @@ def install(
     ),
     source: str = typer.Option(
         "", "--from",
-        help="Where others should install from, e.g. git+https://github.com/org/cloudlens",
+        help="Install from somewhere other than PyPI, e.g. a git URL or a checkout.",
+    ),
+    local: bool = typer.Option(
+        False, "--local",
+        help="Point the config at this working copy instead of the published package.",
     ),
 ):
-    """Install the Claude skill and print the MCP config to share.
+    """Install the Claude skill and register the MCP server.
 
-    Everything ships inside the package, so someone can run this straight from
-    a git URL with nothing checked out.
+    The skill ships inside the package, so this runs straight from PyPI with
+    nothing cloned and nothing checked out.
     """
     from importlib import resources
 
@@ -1219,23 +1223,7 @@ def install(
     (target / "SKILL.md").write_text(skill)
     console.print(f"[green]Skill installed[/green] → {target / 'SKILL.md'}")
 
-    # Default to however this process was started, so the printed config
-    # reproduces the thing that just worked rather than a guess.
-    origin = source or _install_origin()
-    entry = {
-        "mcpServers": {
-            "cloudlens": {
-                "command": "uvx",
-                "args": ["--from", origin, "cloudlens-mcp"],
-            }
-        }
-    }
-    if not origin.startswith("git+") and not source:
-        entry["mcpServers"]["cloudlens"] = {
-            "command": "uv",
-            "args": ["run", "--directory", origin, "cloudlens-mcp"],
-        }
-
+    entry = {"mcpServers": {"cloudlens": _server_entry(source, local)}}
     rendered = json.dumps(entry, indent=2)
     if mcp_config:
         existing = {}
@@ -1257,14 +1245,27 @@ def install(
     console.print("\n[dim]Restart Claude Code or Cursor to pick it up.[/dim]")
 
 
-def _install_origin() -> str:
-    """Where this copy came from, so the printed config reproduces it."""
-    import cloudlens
+# What everyone else should get: one argument, no clone, no checkout, and uv
+# fetches it on first run. The same shape AWS's own MCP servers use.
+PACKAGE = "cloudlens-mcp"
 
-    root = Path(cloudlens.__file__).resolve().parents[2]
-    if (root / ".git").exists():
-        return str(root)
-    return "git+https://github.com/ashwinikumar251-work/cloudlens"
+
+def _server_entry(source: str, local: bool) -> dict:
+    """The MCP server config to write.
+
+    Published by default. Working copies are the exception and have to be asked
+    for, because a config pointing at a path on this laptop is useless to
+    anyone it gets pasted to — and that is what a config is for.
+    """
+    if local:
+        import cloudlens
+
+        root = Path(cloudlens.__file__).resolve().parents[2]
+        return {"command": "uv",
+                "args": ["run", "--directory", str(root), "cloudlens-mcp"]}
+    if source:
+        return {"command": "uvx", "args": ["--from", source, "cloudlens-mcp"]}
+    return {"command": "uvx", "args": [f"{PACKAGE}@latest"]}
 
 
 @app.command()

@@ -1,9 +1,25 @@
 [project]
-name = "cloudlens"
+# The distribution is named for the entry point, not the import package, so
+# `uvx cloudlens-mcp` resolves without arguments. (`cloudlens` alone is taken
+# on PyPI by an unrelated project.) The importable package stays `cloudlens`.
+name = "cloudlens-mcp"
 version = "0.1.0"
-description = "Code-grounded FinOps: cost findings priced at your real negotiated rates, reconciled to your invoice."
+description = "Find avoidable AWS spend and prove it ties to your invoice. Read-only MCP server for Claude and Cursor."
 readme = "README.md"
 requires-python = ">=3.11"
+license = { text = "MIT" }
+keywords = ["aws", "cost", "finops", "mcp", "cloud", "billing"]
+classifiers = [
+    "Development Status :: 4 - Beta",
+    "Intended Audience :: Developers",
+    "Intended Audience :: System Administrators",
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+    "Programming Language :: Python :: 3.13",
+    "Topic :: System :: Systems Administration",
+    "Topic :: Utilities",
+]
 dependencies = [
     "duckdb>=1.1.0",
     "boto3>=1.35.0",
@@ -12,6 +28,11 @@ dependencies = [
     "openpyxl>=3.1.0",
     "mcp>=1.2.0",
 ]
+
+[project.urls]
+Homepage = "https://github.com/ashwinikumar251-work/cloudlens"
+Source = "https://github.com/ashwinikumar251-work/cloudlens"
+Issues = "https://github.com/ashwinikumar251-work/cloudlens/issues"
 
 [project.scripts]
 cloudlens = "cloudlens.cli:app"

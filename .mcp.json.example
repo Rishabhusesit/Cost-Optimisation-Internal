@@ -2,11 +2,7 @@
   "mcpServers": {
     "cloudlens": {
       "command": "uvx",
-      "args": [
-        "--from",
-        "git+https://github.com/ashwinikumar251-work/cloudlens",
-        "cloudlens-mcp"
-      ],
+      "args": ["cloudlens-mcp@latest"],
       "env": {
         "AWS_PROFILE": "your-readonly-profile"
       }

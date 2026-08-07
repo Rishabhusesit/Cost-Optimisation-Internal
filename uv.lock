@@ -185,7 +185,7 @@ wheels = [
 ]
 
 [[package]]
-name = "cloudlens"
+name = "cloudlens-mcp"
 version = "0.1.0"
 source = { editable = "." }
 dependencies = [
