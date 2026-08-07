@@ -1163,6 +1163,14 @@ def report(
 
 
 @app.command()
+def mcp():
+    """Run as an MCP server, so a coding agent can ask instead of you looking."""
+    from cloudlens.mcp.server import main
+
+    main()
+
+
+@app.command()
 def demo(
     out: Path = typer.Option(
         Path(".cloudlens/demo"), "--out", help="Where to write the synthetic CUR"

@@ -25,6 +25,8 @@ $3.23/month — Amazon DynamoDB is just over its free allowance
 
 That is the whole product. Everything below is optional depth.
 
+Or ask an agent instead of running a command — see [Use it from Claude](#use-it-from-claude).
+
 ---
 
 ## Why another one
@@ -146,6 +148,49 @@ rates**, plus existing waste attached to the code being touched.
 | `fix` · `tagplan` | Findings as mergeable diffs |
 | `ci` | Price a Terraform plan, comment on the PR |
 | `report` | Six-sheet spreadsheet for finance |
+
+---
+
+## Use it from Claude
+
+Two ways, both read-only.
+
+**MCP server.** Copy `.mcp.json.example` to `.mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "cloudlens": {
+      "command": "uvx",
+      "args": ["--from", "cloudlens", "cloudlens-mcp"],
+      "env": { "AWS_PROFILE": "your-readonly-profile" }
+    }
+  }
+}
+```
+
+Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
+`free_tier_status`, `show_fix`, `capabilities`.
+
+**Skill.** `skill/cloudlens/SKILL.md` teaches an agent how to read the output —
+which confidence tiers can be added together, why a short findings list needs
+the coverage number beside it, and always to relay the failure case before
+recommending a deletion.
+
+### On guardrails
+
+AWS's Agent Toolkit needs `aws:CalledViaAWSMCP` deny policies so an agent
+cannot do more through MCP than the human should, because that toolkit can call
+anything.
+
+This needs none. There is no mutating AWS call anywhere in the codebase — the
+tool names contain no verbs, `show_fix` returns a diff for you to review rather
+than applying it, and the only file ever written goes into your own working
+copy. There is no privilege to escalate, so there is nothing to fence off. Ask
+the `capabilities` tool and it will say so itself.
+
+The credential is the AWS profile already on the machine. Nothing new is
+issued, nothing is stored, and nothing leaves the host.
 
 ---
 

@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "cloudlens": {
+      "command": "uvx",
+      "args": ["--from", "cloudlens", "cloudlens-mcp"],
+      "env": {
+        "AWS_PROFILE": "your-readonly-profile"
+      }
+    }
+  }
+}
