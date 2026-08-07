@@ -246,3 +246,77 @@ def test_rate_confidence_is_marked(cur_fixture):
     card = ratecard.derive(store)
     assert card.rates, "expected at least one derived rate"
     assert all(r.confidence in tuple(ratecard.RateConfidence) for r in card.rates)
+
+
+# --- columns that exist but carry no data (found by a real CUR) --------
+
+
+def test_all_null_net_columns_are_treated_as_absent(tmp_path):
+    """AWS emits net_* on every CUR whether or not they are populated.
+
+    An account with no enterprise discount gets `line_item_net_unblended_cost`
+    as a column of pure NULLs. Reading presence as usability made a real bill
+    total $0.00 and report a 100% discount off public pricing.
+    """
+    import duckdb
+
+    path = tmp_path / "no-edp.parquet"
+    con = duckdb.connect()
+    con.execute(
+        f"""
+        COPY (SELECT
+            '2026-08-01T00:00:00Z'  AS "bill_billing_period_start_date",
+            'Usage'                 AS "line_item_line_item_type",
+            'AmazonEC2'             AS "line_item_product_code",
+            'BoxUsage:m5.large'     AS "line_item_usage_type",
+            'i-0abc'                AS "line_item_resource_id",
+            100.0                   AS "line_item_usage_amount",
+            38.68                   AS "line_item_unblended_cost",
+            CAST(NULL AS DOUBLE)    AS "line_item_net_unblended_cost"
+        ) TO '{path}' (FORMAT PARQUET)
+        """
+    )
+    con.close()
+
+    with Store() as store:
+        ingested = cur.ingest(store, str(path))
+
+        assert not ingested.schema.has_net_columns, (
+            "a column of NULLs must be treated as absent"
+        )
+        billed = store.scalar(f"SELECT SUM(billed_cost) FROM {cur.LINES}")
+        assert billed == pytest.approx(38.68), "must fall back to unblended cost"
+
+        # And the discount must be zero, not 100%.
+        assert ratecard.effective_discount(store) == 0.0
+
+
+def test_populated_net_columns_are_still_used(tmp_path):
+    """The fallback must not fire when the discount is real."""
+    import duckdb
+
+    path = tmp_path / "with-edp.parquet"
+    con = duckdb.connect()
+    con.execute(
+        f"""
+        COPY (SELECT
+            '2026-08-01T00:00:00Z' AS "bill_billing_period_start_date",
+            'Usage'                AS "line_item_line_item_type",
+            'AmazonEC2'            AS "line_item_product_code",
+            'BoxUsage:m5.large'    AS "line_item_usage_type",
+            'i-0abc'               AS "line_item_resource_id",
+            100.0                  AS "line_item_usage_amount",
+            100.0                  AS "line_item_unblended_cost",
+            84.0                   AS "line_item_net_unblended_cost"
+        ) TO '{path}' (FORMAT PARQUET)
+        """
+    )
+    con.close()
+
+    with Store() as store:
+        ingested = cur.ingest(store, str(path))
+        assert ingested.schema.has_net_columns
+        assert store.scalar(
+            f"SELECT SUM(billed_cost) FROM {cur.LINES}"
+        ) == pytest.approx(84.0)
+        assert ratecard.effective_discount(store) == pytest.approx(0.16)

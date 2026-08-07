@@ -44,9 +44,19 @@ def check(
                 reconcile.DEFAULT_TOLERANCE, None,
                 cost_explorer=not cur_path, profile=profile,
             )
-            spend = sum(
-                total for _, total, complete in _complete_periods(store) if complete
-            ) / max(len(_complete_periods(store)), 1)
+            # A newly created export contains only the current, partial month.
+            # That is the normal first-run state, so fall back to it rather
+            # than reporting nothing — but say which it is.
+            from cloudlens.analyze import trends as _trends
+
+            summary = _trends.period_summary(store)
+            complete = [(p, total) for p, total, done in summary if done]
+            if complete:
+                spend = sum(total for _, total in complete) / len(complete)
+                partial_only = False
+            else:
+                spend = sum(total for _, total, _ in summary)
+                partial_only = bool(summary)
 
     # Some findings carry no dollar figure on purpose — an account-wide verdict
     # would double-count the per-service findings beneath it. Filtering on
@@ -59,7 +69,14 @@ def check(
     findings = [f for f in built.findings if f.monthly_saving > 0]
     total = sum(f.monthly_saving for f in findings)
 
-    console.print(f"\n[bold]About {_money(spend)} a month.[/bold]")
+    if partial_only:
+        console.print(
+            f"\n[bold]{_money(spend)} so far this month.[/bold] "
+            "[dim]Only a partial month of billing data is available, so this is "
+            "not yet a monthly rate.[/dim]"
+        )
+    else:
+        console.print(f"\n[bold]About {_money(spend)} a month.[/bold]")
 
     for headline in headlines:
         console.print(f"\n[bold red]{headline.title}.[/bold red]")
@@ -76,9 +93,10 @@ def check(
         )
         return
 
+    share = f" ({total / spend * 100:.0f}% of the bill)" if spend > 0 else ""
     console.print(
-        f"[bold green]{_money(total)} a month looks avoidable[/bold green] "
-        f"({total / spend * 100:.0f}% of the bill).\n"
+        f"[bold green]{_money(total)} a month looks avoidable[/bold green]"
+        f"{share}.\n"
     )
 
     for finding in findings:

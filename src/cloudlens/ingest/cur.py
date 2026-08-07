@@ -6,7 +6,7 @@ where it already lives (local path or s3://) and we build a view over it.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from cloudlens import schema
@@ -109,6 +109,7 @@ def ingest(store: Store, source: str, *, s3_region: str | None = None) -> Ingest
 
     cols = store.columns(RAW)
     cur_schema = schema.detect(cols)
+    cur_schema = _drop_empty_columns(store, cur_schema)
     _build_lines_view(store, cur_schema)
 
     row_count = store.scalar(f"SELECT COUNT(*) FROM {LINES}") or 0
@@ -125,6 +126,44 @@ def ingest(store: Store, source: str, *, s3_region: str | None = None) -> Ingest
         billing_periods=periods,
         source=str(source),
     )
+
+
+# Columns whose mere presence changes how every downstream figure is computed.
+# AWS emits net_* and commitment columns on every CUR, populated or not: an
+# account with no enterprise discount gets `line_item_net_unblended_cost` as a
+# column of 6,644 NULLs. Treating "declared" as "usable" made a real bill total
+# $0.00 and report a 100% discount.
+_MUST_HAVE_VALUES = (
+    "net_unblended_cost",
+    "sp_net_effective_cost",
+    "ri_net_effective_cost",
+    "sp_effective_cost",
+    "ri_effective_cost",
+)
+
+
+def _drop_empty_columns(store: Store, s: CurSchema) -> CurSchema:
+    """Forget columns that exist but carry no data anywhere.
+
+    Presence is not usability. A column of NULLs is indistinguishable from an
+    absent one for every purpose we have, and pretending otherwise silently
+    zeroes the bill.
+    """
+    present = dict(s.present)
+
+    for canonical in _MUST_HAVE_VALUES:
+        column = s.present.get(canonical)
+        if not column:
+            continue
+        populated = store.scalar(
+            f'SELECT COUNT("{column}") FROM {RAW}'
+        )
+        if not populated:
+            del present[canonical]
+
+    if present == s.present:
+        return s
+    return replace(s, present=present)
 
 
 def _build_lines_view(store: Store, s: CurSchema) -> None:
