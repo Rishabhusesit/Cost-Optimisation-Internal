@@ -1196,14 +1196,31 @@ def demo(
     invoices.write_text(json.dumps(truth.invoice_totals, indent=2))
     console.print(f"[dim]Ground-truth invoice totals at {invoices}[/dim]")
 
-    scan(cur_path=str(path), invoices=invoices, s3_region="us-east-1",
-         tolerance=reconcile.DEFAULT_TOLERANCE, top=15)
-    attribute(cur_path=str(path), repo=repo_path, s3_region="us-east-1", ask=5)
     flow_path = flows.generate_text(out / "flow" / "logs.gz")
     console.print(f"[dim]Synthetic VPC flow logs written to {flow_path}[/dim]")
-    findings(cur_path=str(path), repo=repo_path, invoices=invoices,
-             s3_region="us-east-1", top=10, detail=False,
-             flow_logs=str(flow_path))
+
+    # Deliberately not calling the typer commands as functions. Their defaults
+    # are OptionInfo sentinels, not values, so any argument left unpassed
+    # arrives as a typer object — which surfaced as a ProfileNotFound naming an
+    # OptionInfo. This has broken twice; going through the same helpers the
+    # commands use avoids the whole class of problem.
+    with Store() as store:
+        built = _assemble(
+            store, str(path), repo_path, invoices, "us-east-1",
+            reconcile.DEFAULT_TOLERANCE, str(flow_path),
+            cost_explorer=False, profile=None,
+        )
+        _print_reconciliation(built.reconciliation)
+        _print_rate_card(
+            built.rate_card, built.effective_discount, built.reconciliation, 10
+        )
+
+    _print_findings(built, top=10, detail=False)
+    console.print(
+        "\n[dim]That was synthetic data. Run "
+        "[/dim][cyan]cloudlens check --profile <your-aws-profile>[/cyan]"
+        "[dim] against a real account.[/dim]"
+    )
 
 
 if __name__ == "__main__":

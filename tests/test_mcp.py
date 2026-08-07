@@ -94,3 +94,49 @@ def test_findings_carry_their_caveats_not_just_a_number():
     for field in ("confidence", "risk", "blast_radius", "rollback", "if_we_are_wrong"):
         assert payload[field], f"{field} must reach the agent"
     assert payload["if_we_are_wrong"] == "might be a DR standby"
+
+
+# --- the commands must work when nothing is passed --------------------
+
+
+def test_demo_runs_with_no_arguments(tmp_path):
+    """`cloudlens demo` is the first thing in the README, and it crashed on a
+    clean install with `ProfileNotFound: <typer.models.OptionInfo object>`.
+
+    Calling a typer command as a plain function gives every unpassed argument
+    an OptionInfo sentinel rather than a value. That has broken twice, so the
+    check is that the whole command runs end to end with no arguments at all.
+    """
+    from typer.testing import CliRunner
+
+    from cloudlens.cli import app
+
+    result = CliRunner().invoke(app, ["demo", "--out", str(tmp_path / "demo")])
+
+    assert result.exit_code == 0, result.output
+    assert "Traceback" not in result.output
+    assert "OptionInfo" not in result.output
+    assert "looks avoidable" in result.output or "finding" in result.output
+
+
+def test_no_command_leaks_a_typer_sentinel(tmp_path):
+    """Any command invoked with only its required arguments must not pass an
+    OptionInfo through to boto3 or duckdb."""
+    from typer.testing import CliRunner
+
+    from cloudlens.cli import app
+    from cloudlens.fixtures import synth
+
+    cur_path, _ = synth.generate(tmp_path / "cur")
+    runner = CliRunner()
+
+    for args in (
+        ["scan", "--cur", str(cur_path)],
+        ["attribute", "--cur", str(cur_path)],
+        ["trends", "--cur", str(cur_path)],
+        ["coverage", "--cur", str(cur_path)],
+        ["profile", "--cur", str(cur_path)],
+    ):
+        result = runner.invoke(app, args)
+        assert "OptionInfo" not in result.output, f"{args[0]} leaked a sentinel"
+        assert result.exit_code == 0, f"{args[0]} failed: {result.output[-400:]}"

@@ -1,8 +1,8 @@
 {
   "mcpServers": {
     "cloudlens": {
-      "command": "uvx",
-      "args": ["--from", "cloudlens", "cloudlens-mcp"],
+      "command": "uv",
+      "args": ["run", "--directory", "/absolute/path/to/cloudlens", "cloudlens-mcp"],
       "env": {
         "AWS_PROFILE": "your-readonly-profile"
       }

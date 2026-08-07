@@ -161,13 +161,16 @@ Two ways, both read-only.
 {
   "mcpServers": {
     "cloudlens": {
-      "command": "uvx",
-      "args": ["--from", "cloudlens", "cloudlens-mcp"],
+      "command": "uv",
+      "args": ["run", "--directory", "/absolute/path/to/cloudlens", "cloudlens-mcp"],
       "env": { "AWS_PROFILE": "your-readonly-profile" }
     }
   }
 }
 ```
+
+Points at your checkout, because this is not published to PyPI yet. Once it is,
+`uvx --from cloudlens cloudlens-mcp` replaces both lines.
 
 Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 `free_tier_status`, `show_fix`, `capabilities`.
