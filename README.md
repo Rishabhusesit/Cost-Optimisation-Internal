@@ -67,6 +67,14 @@ discrepancy instead of a savings figure.
 
 ## Install
 
+Nothing to install:
+
+```bash
+uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens check --profile prod
+```
+
+Or clone it, to run the tests or work on it:
+
 ```bash
 git clone <repo> && cd cloudlens
 uv sync --extra dev        # or: pip install -e ".[dev]"
@@ -161,16 +169,22 @@ Two ways, both read-only.
 {
   "mcpServers": {
     "cloudlens": {
-      "command": "uv",
-      "args": ["run", "--directory", "/absolute/path/to/cloudlens", "cloudlens-mcp"],
+      "command": "uvx",
+      "args": ["--from", "git+https://github.com/YOUR-ORG/cloudlens", "cloudlens-mcp"],
       "env": { "AWS_PROFILE": "your-readonly-profile" }
     }
   }
 }
 ```
 
-Points at your checkout, because this is not published to PyPI yet. Once it is,
-`uvx --from cloudlens cloudlens-mcp` replaces both lines.
+**Nothing to clone and nothing to install.** `uvx` fetches the repo, builds it
+in a throwaway environment and runs it. Same for the CLI:
+
+```bash
+uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens check --profile prod
+```
+
+Pin a revision with `@tag` or `@sha` when you want reproducibility.
 
 Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 `free_tier_status`, `show_fix`, `capabilities`.
@@ -179,6 +193,10 @@ Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 which confidence tiers can be added together, why a short findings list needs
 the coverage number beside it, and always to relay the failure case before
 recommending a deletion.
+
+A skill needs files on disk, so it does need the repo. The MCP server carries
+the essentials in its own `instructions`, which arrive over the wire — so the
+zero-install path is not missing the judgement, only the longer version of it.
 
 ### On guardrails
 
