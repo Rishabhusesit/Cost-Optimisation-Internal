@@ -1037,16 +1037,33 @@ def coverage(
             summary = trends.period_summary(store)
             complete = [p for p, _, c in summary if c]
             partial = tuple(p for p, _, c in summary if not c)
+            # Excluding partial periods is right when a complete one exists to
+            # fall back to. A freshly created billing export contains only the
+            # month still running, so excluding it excluded everything and
+            # coverage reported nothing at all across zero cost drivers.
             result = analysis.analyse(
                 store, built.findings, months=max(len(complete), 1),
-                exclude_periods=partial,
+                exclude_periods=partial if complete else (),
             )
 
-    total = result.total or 1.0
+    total = result.total
+    if not total:
+        console.print(
+            "\n[yellow]No billing data to examine.[/yellow] The bill covers no "
+            "period we can read."
+        )
+        return
+
     console.print(
-        f"\n[bold]Coverage[/bold]  {_money(total)}/month examined across "
+        f"\n[bold]Coverage[/bold]  {_money(total)}"
+        f"{'/month' if complete else ' so far this month'} examined across "
         f"{len(result.segments)} cost driver(s)"
     )
+    if not complete:
+        console.print(
+            "[dim]Only a partial month is available, so these are running "
+            "totals rather than monthly rates.[/dim]"
+        )
     for label, amount, colour in (
         ("a rule found something here", result.with_findings, "yellow"),
         ("a rule looked and found nothing", result.clean, "green"),

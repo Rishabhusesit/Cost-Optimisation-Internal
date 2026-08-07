@@ -1,0 +1,70 @@
+# Charges that accrue for existing rather than for doing anything.
+#
+# These were written against the spend `cloudlens coverage` reported as
+# examined by nothing — the backlog it prints in priority order. On the
+# validation account that was public IPv4 addressing and an App Runner service
+# billing around the clock, together about 12% of the bill and invisible to
+# every rule we had.
+#
+# The shared shape: a usage type that bills continuously, sitting beside the
+# absence of the usage type that would prove somebody wanted it. That absence
+# is the finding, and it is only legible in an hourly bill carrying both.
+#
+# The comparison has to stay inside one resource. A first attempt at a public
+# IPv4 rule weighed address-hours against account-wide data transfer, which
+# swept in CloudFront bytes from an unrelated service and suppressed the
+# finding. Unrelated evidence is not evidence. In-use IPv4 has no rule here
+# for that reason: the bill says an address exists and is attached, and
+# nothing in it says whether anyone needs to reach it. `idle-elastic-ip`
+# already covers the unambiguous case, an address attached to nothing.
+
+[[rule]]
+id = "app-runner-provisioned-idle"
+title = "App Runner service billed around the clock while serving nothing"
+waste_class = "idle"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST04-BP03"
+confidence = "measured"
+risk = "medium"
+# App Runner bills provisioned memory continuously for as long as a service
+# exists, and CPU only while a request is actually being handled. Provisioned
+# hours with no compute hours beside them is therefore a deployed service that
+# has never served a request — not a quiet one, an unused one.
+#
+# This is the shape that makes App Runner expensive by surprise: the idle cost
+# is the floor, it never drops, and the console presents the service as
+# healthy because it is.
+detect = """
+SELECT
+    COALESCE(NULLIF(resource_id, ''), 'account-wide')  AS resource_id,
+    MAX(region)                                        AS region,
+    SUM(CASE WHEN usage_type LIKE '%Provisioned%'
+             THEN net_amortized_cost ELSE 0 END)       AS saving,
+    SUM(CASE WHEN usage_type LIKE '%Provisioned%'
+             THEN usage_amount ELSE 0 END)             AS provisioned_hours,
+    SUM(CASE WHEN usage_type LIKE '%vCPU%'
+                  OR usage_type LIKE '%Compute%'
+                  OR usage_type LIKE '%Request%'
+             THEN usage_amount ELSE 0 END)             AS active_units,
+    COUNT(DISTINCT billing_period)                     AS periods
+FROM cur_lines
+WHERE product_code = 'AWSAppRunner'
+GROUP BY 1
+HAVING SUM(CASE WHEN usage_type LIKE '%Provisioned%'
+                THEN usage_amount ELSE 0 END) > 24
+   AND SUM(CASE WHEN usage_type LIKE '%vCPU%'
+                     OR usage_type LIKE '%Compute%'
+                     OR usage_type LIKE '%Request%'
+                THEN usage_amount ELSE 0 END) < 1.0
+ORDER BY saving DESC
+"""
+evidence = [
+    "{provisioned_hours:,.0f} provisioned GB-hours billed across {periods} billing period(s), with {active_units:,.1f} units of request or compute usage",
+    "App Runner bills provisioned memory for as long as the service exists and CPU only while a request is being served — so provisioned hours without compute hours means the service has been deployed and never used",
+    "The charge does not fall when traffic is zero; the idle cost is the floor",
+]
+fix = "Pause the service if it is between uses — a paused service keeps its configuration and stops the provisioned charge. Delete it if nothing is coming."
+patch = { kind = "command", command = "aws apprunner list-services --query 'ServiceSummaryList[].[ServiceName,Status,ServiceUrl]' --output table" }
+blast_radius = "Pausing takes the service offline; requests fail rather than queue. Resuming is not instant, so anything depending on a cold start will notice."
+rollback = "Resume the service. Configuration, URL and image are preserved, and it returns in a few minutes."
+failure_statement = "A service deployed ahead of a launch, kept warm for a demo, or serving only health checks looks identical to an abandoned one from the bill. Zero requests says nobody has called it yet, not that nobody will."
