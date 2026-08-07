@@ -189,6 +189,7 @@ def _reconciliation(book: Workbook, report: Report) -> None:
             Verdict.PASS: GOOD_FILL,
             Verdict.FAIL: BAD_FILL,
             Verdict.NO_REFERENCE: WARN_FILL,
+            Verdict.IN_PROGRESS: WARN_FILL,
         }[verdict]
 
 

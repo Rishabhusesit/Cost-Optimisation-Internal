@@ -217,3 +217,32 @@ def test_empty_open_questions_still_produces_a_sheet(tmp_path):
         )
     path = xlsx.write(built, tmp_path / "empty.xlsx")
     assert "Open questions" in load_workbook(path).sheetnames
+
+
+def test_every_verdict_renders(tmp_path):
+    """Adding a Verdict member broke the report with a KeyError, because three
+    places map the enum exhaustively and only one was updated. Any new member
+    must render everywhere rather than crashing the deliverable."""
+    from cloudlens.model.reconcile import PeriodResult, Reconciliation, Verdict
+
+    for verdict in Verdict:
+        period = PeriodResult(
+            billing_period="2026-08",
+            computed=100.0,
+            expected=None if verdict is Verdict.NO_REFERENCE else 100.0,
+            complete=verdict is not Verdict.IN_PROGRESS,
+        )
+        if verdict is Verdict.FAIL:
+            period = PeriodResult("2026-08", 100.0, 50.0, {}, True)
+
+        built = report_model.build(
+            cur_source="x", cur_dialect="v2", line_items=1,
+            billing_periods=["2026-08"],
+            reconciliation=Reconciliation(periods=[period], tolerance=0.005),
+            rate_card=ratecard.RateCard(rates=[], billing_periods=["2026-08"]),
+            coverage=provenance.Coverage(attributions=[], unallocated_pool=0.0),
+            effective_discount=None, repo_root=None,
+        )
+        rows = built.data_quality_rows()
+        assert rows[0][1], f"{verdict} rendered no status"
+        xlsx.write(built, tmp_path / f"{verdict.value}.xlsx")

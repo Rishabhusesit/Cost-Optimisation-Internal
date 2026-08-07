@@ -99,6 +99,7 @@ class Report:
                     Verdict.PASS: "yes",
                     Verdict.FAIL: "NO — mismatch",
                     Verdict.NO_REFERENCE: "no invoice supplied",
+                    Verdict.IN_PROGRESS: "month still running",
                 }[recon],
                 {
                     Verdict.PASS: "Computed spend ties to the real bill.",
@@ -109,6 +110,12 @@ class Report:
                     Verdict.NO_REFERENCE: (
                         "No invoice totals were provided, so nothing has been "
                         "verified against the real bill."
+                    ),
+                    Verdict.IN_PROGRESS: (
+                        "Every billing period is still open. The CUR and Cost "
+                        "Explorer refresh at different times, so an in-flight "
+                        "month differs between them for reasons unrelated to "
+                        "our arithmetic."
                     ),
                 }[recon],
             )
@@ -217,6 +224,14 @@ def build(
                 "blocking",
                 "Reconciliation failed. Publishing the discrepancy rather than "
                 "savings figures — see the reconciliation section.",
+            )
+        )
+    elif reconciliation.verdict is Verdict.IN_PROGRESS:
+        caveats.append(
+            Caveat(
+                "warning",
+                "No billing period has closed yet, so nothing could be "
+                "reconciled against a real invoice.",
             )
         )
     elif reconciliation.verdict is Verdict.NO_REFERENCE:
