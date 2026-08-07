@@ -333,8 +333,8 @@ def attribute(
     from cloudlens.model import inventory, provenance
 
     with Store() as store:
-        with console.status("Reading CUR..."):
-            ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+        with console.status("Reading the bill..."):
+            ingested = _ingest(store, cur_path, s3_region=s3_region, profile=profile)
             resources = inventory.build(store, ingested.schema)
             coverage = provenance.attribute(
                 resources,
@@ -409,7 +409,7 @@ def ask(
     from cloudlens.ownership import answers
 
     with Store() as store:
-        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+        ingested = _ingest(store, cur_path, s3_region=s3_region, profile=profile)
         coverage = provenance.attribute(
             inventory.build(store, ingested.schema),
             repo_root=repo,
@@ -490,7 +490,7 @@ def tagplan(
     from cloudlens.ownership import answers, plan
 
     with Store() as store:
-        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+        ingested = _ingest(store, cur_path, s3_region=s3_region, profile=profile)
         ownership = answers.load(repo)
         coverage = provenance.attribute(
             inventory.build(store, ingested.schema),
@@ -515,6 +515,22 @@ def _complete_periods(store: Store):
     return [(p, total, c) for p, total, c in trends.period_summary(store) if c]
 
 
+def _ingest(
+    store: Store, cur_path: str | None, *, s3_region: str = "us-east-1",
+    profile: str | None = None, cost_explorer: bool = False,
+):
+    """The one place that decides where billing data comes from.
+
+    Cost Explorer needs no setup and every account already has it, so it is
+    what you fall back to when no export was given — not something a user has
+    to know to ask for.
+    """
+    if cost_explorer or not cur_path:
+        from cloudlens.ingest import costexplorer
+        return costexplorer.ingest(store, profile=profile)
+    return cur.ingest(store, cur_path, s3_region=s3_region)
+
+
 def _assemble(
     store: Store, cur_path: str | None, repo: Path | None, invoices: Path | None,
     s3_region: str, tolerance: float, flow_path: str | None = None,
@@ -525,11 +541,10 @@ def _assemble(
     from cloudlens.model import inventory, provenance
     from cloudlens.report import model as report_model
 
-    if cost_explorer:
-        from cloudlens.ingest import costexplorer
-        ingested = costexplorer.ingest(store, profile=profile)
-    else:
-        ingested = cur.ingest(store, cur_path, s3_region=s3_region)
+    ingested = _ingest(
+        store, cur_path, s3_region=s3_region, profile=profile,
+        cost_explorer=cost_explorer,
+    )
     resources = inventory.build(store, ingested.schema)
     coverage = provenance.attribute(
         resources,
@@ -837,11 +852,8 @@ def trends(
 
     with Store() as store:
         with console.status("Loading..."):
-            if cost_explorer:
-                from cloudlens.ingest import costexplorer
-                costexplorer.ingest(store, profile=profile)
-            else:
-                cur.ingest(store, cur_path, s3_region=s3_region)
+            _ingest(store, cur_path, s3_region=s3_region, profile=profile,
+                    cost_explorer=cost_explorer)
 
         summary = analysis.period_summary(store)
         console.print("\n[bold]Spend by period[/bold]")
