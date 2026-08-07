@@ -189,14 +189,22 @@ Pin a revision with `@tag` or `@sha` when you want reproducibility.
 Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 `free_tier_status`, `show_fix`, `capabilities`.
 
-**Skill.** `skill/cloudlens/SKILL.md` teaches an agent how to read the output —
-which confidence tiers can be added together, why a short findings list needs
-the coverage number beside it, and always to relay the failure case before
-recommending a deletion.
+**Skill.** One command, which also has nothing to clone:
 
-A skill needs files on disk, so it does need the repo. The MCP server carries
-the essentials in its own `instructions`, which arrive over the wire — so the
-zero-install path is not missing the judgement, only the longer version of it.
+```bash
+uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens install
+```
+
+It writes the skill to `~/.claude/skills/cloudlens/` and prints the MCP entry
+to paste. `--skills-dir` puts it elsewhere, `--mcp-config .mcp.json` writes the
+entry rather than printing it.
+
+The skill teaches an agent how to read the output — which confidence tiers can
+be added together, why a short findings list needs the coverage number beside
+it, and always to relay the failure case before recommending a deletion. The
+MCP server carries the essentials in its own `instructions`, which arrive over
+the wire, so the two agree by construction: the skill ships inside the package
+next to the server that describes it.
 
 ### On guardrails
 
