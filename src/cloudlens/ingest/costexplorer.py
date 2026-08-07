@@ -186,6 +186,53 @@ def active_regions(
     return tuple(sorted(material))
 
 
+def invoice_totals(
+    *,
+    profile: str | None = None,
+    months: int = 12,
+    region: str = "us-east-1",
+) -> dict[str, float]:
+    """Monthly unblended totals, keyed by billing period, straight from AWS.
+
+    This is what the reconciliation gate checks against, and getting it from
+    here is the difference between a gate that runs and one that does not. It
+    used to require a hand-written invoices.json, so in practice nobody ever
+    supplied one and the strongest claim in the product was never tested.
+
+    It is a real check rather than a tautology: Cost Explorer and the CUR are
+    separate AWS pipelines built from the same source of truth, so agreement
+    between them catches our arithmetic being wrong — which is what the gate is
+    for. It cannot catch AWS misreporting to both, and does not claim to.
+
+    Unblended, because that is the measure that appeared on the invoice.
+    """
+    import boto3
+
+    try:
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+        client = session.client("ce", region_name=region)
+        end = date.today().replace(day=1) + timedelta(days=32)
+        end = end.replace(day=1)
+        start = (date.today().replace(day=1) - timedelta(days=31 * months)).replace(day=1)
+        response = client.get_cost_and_usage(
+            TimePeriod={"Start": start.isoformat(), "End": end.isoformat()},
+            Granularity="MONTHLY",
+            Metrics=["UnblendedCost"],
+        )
+    except Exception:
+        # No ce:GetCostAndUsage, no network, no data. The gate reports
+        # NO_REFERENCE, which is honest; inventing a total would not be.
+        return {}
+
+    totals: dict[str, float] = {}
+    for period in response.get("ResultsByTime", []):
+        start_date = period.get("TimePeriod", {}).get("Start", "")
+        if len(start_date) < 7:
+            continue
+        totals[start_date[:7]] = _amount(period.get("Total", {}), "UnblendedCost")
+    return totals
+
+
 def _amount(metrics: dict, key: str) -> float:
     try:
         return float(metrics[key]["Amount"])

@@ -204,7 +204,9 @@ def scan(
                 "is visible, so derived rates equal public pricing."
             )
 
-        expected = json.loads(invoices.read_text()) if invoices else None
+        expected = _expected_totals(
+            invoices, profile, cost_explorer=cost_explorer
+        )
         result = reconcile.reconcile(
             store, expected_totals=expected, tolerance=tolerance
         )
@@ -515,6 +517,28 @@ def _complete_periods(store: Store):
     return [(p, total, c) for p, total, c in trends.period_summary(store) if c]
 
 
+def _expected_totals(
+    invoices: Path | None, profile: str | None, *, cost_explorer: bool = False
+) -> dict[str, float] | None:
+    """What the invoice said, for the gate to check our arithmetic against.
+
+    A hand-written file takes precedence, because someone who typed the number
+    off a PDF has the actual invoice and we do not. Failing that we ask AWS,
+    which is the change that makes the gate run at all: requiring the file
+    meant nobody supplied one and the reconciliation never happened.
+
+    Skipped when Cost Explorer is also the source of our own figures — that
+    would be checking a number against itself and calling the agreement proof.
+    """
+    if invoices:
+        return json.loads(invoices.read_text())
+    if cost_explorer:
+        return None
+    from cloudlens.ingest import costexplorer
+
+    return costexplorer.invoice_totals(profile=profile) or None
+
+
 def _ingest(
     store: Store, cur_path: str | None, *, s3_region: str = "us-east-1",
     profile: str | None = None, cost_explorer: bool = False,
@@ -678,7 +702,7 @@ def _assemble(
     for item in suppressed:
         console.print(f"[dim]suppressed {item.finding_id}: {item.reason}[/dim]")
 
-    expected = json.loads(invoices.read_text()) if invoices else None
+    expected = _expected_totals(invoices, profile, cost_explorer=cost_explorer)
 
     # Replay each finding against the real bill. A saving proved against
     # history is worth more than any number of confident estimates.
