@@ -28,6 +28,12 @@ def _money(x: float) -> str:
     return f"${x:,.2f}"
 
 
+# Conclusions about the account as a whole, rather than about one resource.
+# These deliberately claim no saving: they describe the same money as the
+# findings beneath them, so adding both would count it twice.
+HEADLINE_RULES = frozenset({"account-appears-dormant", "free-tier-expiry"})
+
+
 @app.command()
 def check(
     profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
@@ -58,15 +64,19 @@ def check(
                 spend = sum(total for _, total, _ in summary)
                 partial_only = bool(summary)
 
-    # Some findings carry no dollar figure on purpose — an account-wide verdict
-    # would double-count the per-service findings beneath it. Filtering on
-    # saving alone hid the single most important conclusion, so headlines are
-    # surfaced first and separately.
-    headlines = [
-        f for f in built.findings
-        if f.monthly_saving == 0 and f.risk.value == "high"
-    ]
+    # Three kinds of finding, and conflating them buried the answer.
+    #
+    # A headline is a conclusion about the whole account — it carries no dollar
+    # figure because it describes the same money as everything beneath it.
+    # Inferring that from "no saving and high risk" swept in every resource we
+    # merely could not price, and five near-identical blocks pushed the real
+    # answer off the screen.
+    headlines = [f for f in built.findings if f.rule_id in HEADLINE_RULES]
     findings = [f for f in built.findings if f.monthly_saving > 0]
+    unpriced = [
+        f for f in built.findings
+        if f.monthly_saving == 0 and f.rule_id not in HEADLINE_RULES
+    ]
     total = sum(f.monthly_saving for f in findings)
 
     if partial_only:
@@ -112,6 +122,18 @@ def check(
         console.print(f"  Why: {finding.evidence[0]}")
         console.print(f"  Do:  {finding.fix}")
         console.print(f"  [dim]Risk if wrong: {finding.failure_statement}[/dim]\n")
+
+    if unpriced:
+        console.print(
+            f"[bold]{len(unpriced)} more look idle but could not be priced[/bold] "
+            "[dim]— Cost Explorer gives no per-resource cost. Use a billing "
+            "export to put figures on these.[/dim]"
+        )
+        for finding in unpriced[:8]:
+            console.print(f"  · {finding.resource_id or finding.title}")
+        if len(unpriced) > 8:
+            console.print(f"  · …and {len(unpriced) - 8} more")
+        console.print()
 
     console.print(
         "[dim]Nothing has been changed. These are suggestions.[/dim]"
