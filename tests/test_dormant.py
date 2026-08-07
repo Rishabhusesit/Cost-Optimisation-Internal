@@ -186,3 +186,103 @@ def test_no_activity_data_produces_no_findings(tmp_path):
     assert findings == []
     assert not verdict.account_looks_dormant
     store.close()
+
+
+# --- the aggregation bug that recommended deleting a live fleet -------
+
+
+def test_metric_query_fans_out_across_the_dimension():
+    """CloudWatch does no implicit aggregation.
+
+    `get_metric_statistics` with no dimensions matches only the dimensionless
+    series, which for AWS/EC2 does not exist — so five busy instances returned
+    zero and the tool recommended deleting a production fleet. The query must
+    SEARCH across the dimension and sum.
+    """
+    import datetime as dt
+
+    import boto3
+    from botocore.stub import ANY, Stubber
+
+    from cloudlens.collect.activity import _sum_metric
+
+    session = boto3.Session(
+        aws_access_key_id="x", aws_secret_access_key="y", region_name="ap-south-1"
+    )
+    client = session.client("cloudwatch", region_name="ap-south-1")
+
+    captured = {}
+
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "list_metrics",
+            {"Metrics": [{"Namespace": "AWS/EC2", "MetricName": "NetworkIn"}]},
+            {"Namespace": "AWS/EC2", "MetricName": "NetworkIn"},
+        )
+        stubber.add_response(
+            "get_metric_data",
+            {"MetricDataResults": [{"Id": "total", "Values": [1.0e9, 8.0e9]}]},
+            {
+                "MetricDataQueries": ANY,
+                "StartTime": ANY,
+                "EndTime": ANY,
+                "ScanBy": "TimestampAscending",
+            },
+        )
+
+        class OneClient:
+            def client(self, *a, **k):
+                return client
+
+        end = dt.datetime.now(dt.timezone.utc)
+        value = _sum_metric(
+            OneClient(), "ap-south-1", "AWS/EC2", "NetworkIn",
+            end - dt.timedelta(days=30), end, 30, "InstanceId",
+        )
+
+    assert value == pytest.approx(9.0e9), "must sum every instance, not one series"
+    del captured
+
+
+def test_absent_metric_is_unmeasurable_not_idle():
+    """No published metric means the service is not here, so we know nothing."""
+    import datetime as dt
+
+    import boto3
+    from botocore.stub import Stubber
+
+    from cloudlens.collect.activity import _sum_metric
+
+    session = boto3.Session(
+        aws_access_key_id="x", aws_secret_access_key="y", region_name="eu-west-1"
+    )
+    client = session.client("cloudwatch", region_name="eu-west-1")
+
+    with Stubber(client) as stubber:
+        stubber.add_response(
+            "list_metrics", {"Metrics": []},
+            {"Namespace": "AWS/EC2", "MetricName": "NetworkIn"},
+        )
+
+        class OneClient:
+            def client(self, *a, **k):
+                return client
+
+        end = dt.datetime.now(dt.timezone.utc)
+        value = _sum_metric(
+            OneClient(), "eu-west-1", "AWS/EC2", "NetworkIn",
+            end - dt.timedelta(days=30), end, 30, "InstanceId",
+        )
+
+    assert value is None, "absence of a metric is not evidence of idleness"
+
+
+def test_unknown_regions_never_produce_an_idle_claim():
+    """Probing a guessed region list and finding nothing reads exactly like
+    finding no activity. With no regions, every service is unmeasurable."""
+    from cloudlens.collect import activity
+
+    probed = activity.probe(["AWS Lambda", "Amazon DynamoDB"], regions=())
+    assert probed
+    assert all(not a.measured for a in probed)
+    assert all(not a.idle for a in probed)

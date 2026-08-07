@@ -131,6 +131,61 @@ def ingest(
     )
 
 
+def active_regions(
+    *,
+    profile: str | None = None,
+    months: int = 1,
+    region: str = "us-east-1",
+    min_share: float = 0.01,
+) -> tuple[str, ...]:
+    """Regions this account materially spends in, from the bill.
+
+    Needed because probing a guessed region list and finding no metrics reads
+    exactly like finding no activity — which once produced a recommendation to
+    delete a live fleet running entirely in ap-south-1.
+
+    Filtered by materiality on purpose. Cost Explorer names every region with
+    any spend at all, and one account listed eleven for a few cents each;
+    probing all of them took longer than anyone will wait, for regions holding
+    no findings worth having.
+    """
+    import boto3
+
+    try:
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+        client = session.client("ce", region_name=region)
+        end = date.today()
+        start = (end - timedelta(days=31 * months)).replace(day=1)
+        response = client.get_cost_and_usage(
+            TimePeriod={"Start": start.isoformat(), "End": end.isoformat()},
+            Granularity="MONTHLY",
+            Metrics=["UnblendedCost"],
+            GroupBy=[{"Type": "DIMENSION", "Key": "REGION"}],
+        )
+    except Exception:
+        return ()
+
+    spend: dict[str, float] = {}
+    for period in response.get("ResultsByTime", []):
+        for group in period.get("Groups", []):
+            name = (group["Keys"] or [""])[0]
+            # Cost Explorer reports non-regional charges as "global"/"NoRegion".
+            if not (name and name[0].isalpha() and "-" in name):
+                continue
+            amount = _amount(group.get("Metrics", {}), "UnblendedCost")
+            spend[name] = spend.get(name, 0.0) + amount
+
+    total = sum(spend.values())
+    if total <= 0:
+        return tuple(sorted(spend))
+
+    material = [r for r, amount in spend.items() if amount / total >= min_share]
+    # Always keep the largest, even on an account whose spend is spread thin.
+    if not material and spend:
+        material = [max(spend, key=spend.get)]
+    return tuple(sorted(material))
+
+
 def _amount(metrics: dict, key: str) -> float:
     try:
         return float(metrics[key]["Amount"])

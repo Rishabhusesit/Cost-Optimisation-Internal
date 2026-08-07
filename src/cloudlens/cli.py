@@ -517,7 +517,17 @@ def _assemble(
             "WHERE product_code IS NOT NULL AND product_code <> ''"
         )
     ]
-    activities = activity_collect.probe(services, profile=profile)
+    regions = tuple(
+        row[0] for row in store.rows(
+            "SELECT DISTINCT region FROM cur_lines "
+            "WHERE region IS NOT NULL AND region <> ''"
+        )
+    )
+    if not regions:
+        from cloudlens.ingest import costexplorer as _ce
+        regions = _ce.active_regions(profile=profile)
+
+    activities = activity_collect.probe(services, profile=profile, regions=regions)
     dormant_findings, dormancy = dormant_analysis.analyse(
         store, activities,
         months=max(len(_complete_periods(store)), 1),

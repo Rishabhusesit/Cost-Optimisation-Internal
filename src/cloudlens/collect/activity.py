@@ -18,6 +18,7 @@ finding.
 
 from __future__ import annotations
 
+import concurrent.futures as futures
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
@@ -25,6 +26,11 @@ from datetime import datetime, timedelta, timezone
 #
 # One metric per service, chosen to mean "somebody used this" rather than
 # "this exists". Invocations, not concurrency. Requests, not instances.
+# The dimension a service publishes its metric against. CloudWatch does no
+# implicit aggregation: asking for AWS/EC2 NetworkIn with no dimensions matches
+# the (nonexistent) dimensionless series and returns nothing, which reads
+# exactly like a fleet doing no work. Every query has to name the dimension and
+# sum across it.
 ACTIVITY_METRICS: dict[str, tuple[str, str, str | None]] = {
     "AWS App Runner": ("AWS/AppRunner", "RequestCount", "ServiceName"),
     "AWS Lambda": ("AWS/Lambda", "Invocations", "FunctionName"),
@@ -55,6 +61,7 @@ class Activity:
     metric: str
     value: float | None      # None = we could not measure it
     window_days: int
+    regions: tuple[str, ...] = ()
 
     @property
     def measured(self) -> bool:
@@ -67,9 +74,10 @@ class Activity:
     def describe(self) -> str:
         if not self.measured:
             return f"{self.service}: no {self.metric} metric available"
+        where = f" across {len(self.regions)} region(s)" if self.regions else ""
         return (
             f"{self.service}: {self.value:,.0f} {self.metric} "
-            f"in {self.window_days} days"
+            f"in {self.window_days} days{where}"
         )
 
 
@@ -77,62 +85,132 @@ def probe(
     services: list[str],
     *,
     profile: str | None = None,
-    regions: tuple[str, ...] = ("us-east-1", "us-west-2"),
+    regions: tuple[str, ...] | None = None,
     window_days: int = DEFAULT_WINDOW_DAYS,
 ) -> list[Activity]:
     """Ask each service whether anything used it.
 
     Account-wide totals, not per resource: the question is whether the service
     did any work at all, and a total of zero answers it for every resource
-    underneath at once. Cheaper than enumerating, and harder to argue with.
+    underneath at once.
+
+    `regions` must be the regions the account actually spends in. Guessing a
+    default here is how this went badly wrong: probing only us-east-1 and
+    us-west-2 on an account running entirely in ap-south-1 found no metrics,
+    read that as no activity, and recommended deleting a live production fleet.
+    An empty or unknown region list now yields "unmeasurable", never "idle".
     """
     import boto3
 
+    if not regions:
+        # No idea where this account runs, so no basis for any claim about it.
+        return [
+            Activity(
+                service=service,
+                metric=ACTIVITY_METRICS[service][1],
+                value=None,
+                window_days=window_days,
+            )
+            for service in services
+            if service in ACTIVITY_METRICS
+        ]
+
     end = datetime.now(timezone.utc)
     start = end - timedelta(days=window_days)
-    results: list[Activity] = []
 
     try:
         session = boto3.Session(profile_name=profile) if profile else boto3.Session()
     except Exception:
         return []
 
-    for service in services:
-        spec = ACTIVITY_METRICS.get(service)
-        if spec is None:
-            continue
-        namespace, metric, _ = spec
+    wanted = [(s, *ACTIVITY_METRICS[s]) for s in services if s in ACTIVITY_METRICS]
 
-        total: float | None = None
-        for region in regions:
-            value = _sum_metric(session, region, namespace, metric, start, end, window_days)
-            if value is not None:
-                total = (total or 0.0) + value
+    # One task per service/region pair, run concurrently. Serially this was
+    # minutes on a multi-region account, which is long enough that nobody waits.
+    tasks = [
+        (service, namespace, metric, dimension, region)
+        for service, namespace, metric, dimension in wanted
+        for region in regions
+    ]
 
+    probed: dict[tuple[str, str], float | None] = {}
+    with futures.ThreadPoolExecutor(max_workers=min(16, max(len(tasks), 1))) as pool:
+        submitted = {
+            pool.submit(
+                _sum_metric, session, region, namespace, metric, start, end,
+                window_days, dimension,
+            ): (service, region)
+            for service, namespace, metric, dimension, region in tasks
+        }
+        for future in futures.as_completed(submitted):
+            key = submitted[future]
+            try:
+                probed[key] = future.result()
+            except Exception:
+                probed[key] = None
+
+    results: list[Activity] = []
+    for service, namespace, metric, _dim in wanted:
+        values = [probed.get((service, r)) for r in regions]
+        answered = [v for v in values if v is not None]
+
+        # If not one region answered, we did not measure this — we failed to.
         results.append(
             Activity(
-                service=service, metric=metric, value=total, window_days=window_days
+                service=service,
+                metric=metric,
+                value=sum(answered) if answered else None,
+                window_days=window_days,
+                regions=tuple(regions),
             )
         )
     return results
 
 
-def _sum_metric(session, region, namespace, metric, start, end, window_days) -> float | None:
+def _sum_metric(
+    session, region, namespace, metric, start, end, window_days, dimension=None
+) -> float | None:
+    """Total a metric across every resource in one region, or None if absent.
+
+    Two traps, both of which produced confident wrong answers.
+
+    CloudWatch does not aggregate implicitly. `get_metric_statistics` with no
+    dimensions matches only the dimensionless series, which for AWS/EC2 does
+    not exist — so a fleet of busy instances returned zero. The query has to
+    fan out across the dimension and sum, which is what SEARCH does.
+
+    And an empty result means either "did no work" or "is not here", which
+    demand opposite conclusions. ListMetrics separates them: no published
+    metric means the service is absent and we know nothing.
+    """
     try:
         client = session.client("cloudwatch", region_name=region)
-        response = client.get_metric_statistics(
-            Namespace=namespace,
-            MetricName=metric,
+        if not client.list_metrics(Namespace=namespace, MetricName=metric).get("Metrics"):
+            return None
+
+        selector = f"{{{namespace},{dimension}}}" if dimension else f"{{{namespace}}}"
+        response = client.get_metric_data(
+            MetricDataQueries=[
+                {
+                    "Id": "total",
+                    "Expression": (
+                        f"SUM(SEARCH('{selector} MetricName=\"{metric}\"', "
+                        f"'Sum', 3600))"
+                    ),
+                    "ReturnData": True,
+                }
+            ],
             StartTime=start,
             EndTime=end,
-            Period=window_days * 86_400,
-            Statistics=["Sum"],
+            ScanBy="TimestampAscending",
         )
     except Exception:
         return None
 
-    points = response.get("Datapoints") or []
-    return sum(p.get("Sum", 0.0) for p in points) if points else 0.0
+    for result in response.get("MetricDataResults", []):
+        if result.get("Id") == "total":
+            return float(sum(result.get("Values") or []))
+    return 0.0
 
 
 def dormancy(activities: list[Activity]) -> tuple[int, int]:
