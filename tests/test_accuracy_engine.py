@@ -320,3 +320,65 @@ def test_populated_net_columns_are_still_used(tmp_path):
             f"SELECT SUM(billed_cost) FROM {cur.LINES}"
         ) == pytest.approx(84.0)
         assert ratecard.effective_discount(store) == pytest.approx(0.16)
+
+
+# --- an in-flight month cannot be reconciled (found on a real account) ---
+
+
+def _period_bill(tmp_path, name, rows):
+    """rows: (usage_start, cost)."""
+    import duckdb
+
+    path = tmp_path / name
+    con = duckdb.connect()
+    con.execute(
+        'CREATE TABLE t("bill_billing_period_start_date" VARCHAR, '
+        '"line_item_line_item_type" VARCHAR, "line_item_product_code" VARCHAR, '
+        '"line_item_usage_type" VARCHAR, "line_item_resource_id" VARCHAR, '
+        '"line_item_usage_amount" DOUBLE, "line_item_unblended_cost" DOUBLE, '
+        '"line_item_usage_start_date" VARCHAR)'
+    )
+    con.executemany(
+        "INSERT INTO t VALUES (?,'Usage','AmazonEC2','BoxUsage:m5.large','i-0abc',1.0,?,?)",
+        [(f"{stamp[:7]}-01T00:00:00Z", cost, stamp) for stamp, cost in rows],
+    )
+    con.execute(f"COPY (SELECT * FROM t) TO '{path}' (FORMAT PARQUET)")
+    con.close()
+    return path
+
+
+def test_month_still_running_is_not_reconciled(tmp_path):
+    """The CUR and Cost Explorer are separate AWS pipelines that refresh at
+    different times. On a real account the CUR was one day ahead, producing a
+    5.71% "mismatch" that was purely freshness. The gate is for catching our
+    arithmetic, not AWS's asynchrony.
+    """
+    path = _period_bill(
+        tmp_path, "partial.parquet",
+        [(f"2026-08-{d:02d}T00:00:00Z", 5.0) for d in range(1, 8)],   # 7 of 31
+    )
+    with Store() as store:
+        cur.ingest(store, str(path))
+        result = reconcile.reconcile(store, expected_totals={"2026-08": 30.0})
+
+    assert result.verdict is reconcile.Verdict.IN_PROGRESS
+    assert not result.figures_are_trustworthy
+    assert result.failures == [], "an in-flight month must not be a failure"
+
+
+def test_a_closed_month_is_still_reconciled(tmp_path):
+    """The skip must not swallow genuine mismatches on finished months."""
+    path = _period_bill(
+        tmp_path, "closed.parquet",
+        [(f"2026-06-{d:02d}T00:00:00Z", 5.0) for d in range(1, 31)],  # all of June
+    )
+    with Store() as store:
+        cur.ingest(store, str(path))
+
+        assert reconcile.reconcile(
+            store, expected_totals={"2026-06": 150.0}
+        ).verdict is reconcile.Verdict.PASS
+
+        wrong = reconcile.reconcile(store, expected_totals={"2026-06": 300.0})
+        assert wrong.verdict is reconcile.Verdict.FAIL
+        assert wrong.failures

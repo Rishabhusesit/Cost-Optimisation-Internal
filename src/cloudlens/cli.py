@@ -207,6 +207,7 @@ def _print_reconciliation(result: reconcile.Reconciliation) -> None:
             reconcile.Verdict.PASS: "[green]ties out[/green]",
             reconcile.Verdict.FAIL: "[red]MISMATCH[/red]",
             reconcile.Verdict.NO_REFERENCE: "[dim]no invoice given[/dim]",
+            reconcile.Verdict.IN_PROGRESS: "[dim]month still running[/dim]",
         }[verdict]
         delta = (
             f"{p.delta_fraction * 100:+.2f}%" if p.delta_fraction is not None else "—"
@@ -231,6 +232,13 @@ def _print_reconciliation(result: reconcile.Reconciliation) -> None:
             result.failures[0].charge_type_breakdown.items()
         )[:12]:
             console.print(f"    {charge_type:<28} {_money(amount):>14}")
+    elif result.verdict is reconcile.Verdict.IN_PROGRESS:
+        console.print(
+            "\n[yellow]Nothing to reconcile yet.[/yellow] Every period is still "
+            "running, and the CUR and Cost Explorer refresh at different times, "
+            "so an in-flight month differs between them for reasons that have "
+            "nothing to do with our arithmetic."
+        )
     elif result.verdict is reconcile.Verdict.NO_REFERENCE:
         console.print(
             "\n[yellow]Not reconciled.[/yellow] Pass --invoices to verify totals "

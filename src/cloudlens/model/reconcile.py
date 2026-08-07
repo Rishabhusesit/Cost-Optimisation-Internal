@@ -15,6 +15,7 @@ month's bill — which is exactly why it must not be used here.
 
 from __future__ import annotations
 
+import calendar
 from dataclasses import dataclass, field
 from enum import Enum
 
@@ -29,7 +30,8 @@ DEFAULT_TOLERANCE = 0.005  # 0.5%
 class Verdict(str, Enum):
     PASS = "pass"
     FAIL = "fail"
-    NO_REFERENCE = "no_reference"  # nothing to reconcile against
+    NO_REFERENCE = "no_reference"   # nothing to reconcile against
+    IN_PROGRESS = "in_progress"     # the month is still running
 
 
 @dataclass(frozen=True)
@@ -38,6 +40,7 @@ class PeriodResult:
     computed: float
     expected: float | None
     charge_type_breakdown: dict[str, float] = field(default_factory=dict)
+    complete: bool = True
 
     @property
     def delta(self) -> float | None:
@@ -52,6 +55,14 @@ class PeriodResult:
         return (self.computed - self.expected) / abs(self.expected)
 
     def verdict(self, tolerance: float) -> Verdict:
+        # A month still in progress cannot be reconciled. The CUR and Cost
+        # Explorer are separate AWS pipelines that refresh at different times,
+        # so an in-flight period differs between them by however many hours
+        # apart they happen to be — on a real account that was 5.71%, entirely
+        # from the CUR being one day ahead. The gate exists to catch mistakes
+        # in our arithmetic, not to rediscover that AWS updates asynchronously.
+        if not self.complete:
+            return Verdict.IN_PROGRESS
         if self.expected is None:
             return Verdict.NO_REFERENCE
         frac = self.delta_fraction
@@ -67,11 +78,20 @@ class Reconciliation:
 
     @property
     def verdict(self) -> Verdict:
+        """The strongest thing we can honestly say about the whole run.
+
+        A real failure outranks everything. Otherwise a single reconciled
+        period is enough to vouch for the arithmetic. Only if nothing could be
+        checked does the reason matter — and "the month is still running" is a
+        different situation from "you gave us nothing to check against".
+        """
         verdicts = [p.verdict(self.tolerance) for p in self.periods]
         if any(v is Verdict.FAIL for v in verdicts):
             return Verdict.FAIL
         if any(v is Verdict.PASS for v in verdicts):
             return Verdict.PASS
+        if verdicts and all(v is Verdict.IN_PROGRESS for v in verdicts):
+            return Verdict.IN_PROGRESS
         return Verdict.NO_REFERENCE
 
     @property
@@ -82,6 +102,17 @@ class Reconciliation:
     @property
     def failures(self) -> list[PeriodResult]:
         return [p for p in self.periods if p.verdict(self.tolerance) is Verdict.FAIL]
+
+
+def _is_complete(period: str, last_seen) -> bool:
+    """Whether the bill covers the whole month, judged from the data."""
+    if last_seen is None:
+        return False
+    try:
+        year, month = (int(part) for part in period.split("-")[:2])
+    except (ValueError, TypeError):
+        return False
+    return getattr(last_seen, "day", 0) >= calendar.monthrange(year, month)[1]
 
 
 def reconcile(
@@ -99,7 +130,7 @@ def reconcile(
 
     rows = store.rows(
         f"""
-        SELECT billing_period, SUM(billed_cost) AS computed
+        SELECT billing_period, SUM(billed_cost) AS computed, MAX(usage_start)
         FROM {LINES}
         WHERE billing_period IS NOT NULL
         GROUP BY 1
@@ -108,7 +139,7 @@ def reconcile(
     )
 
     periods = []
-    for billing_period, computed in rows:
+    for billing_period, computed, last_seen in rows:
         breakdown = {
             line_item_type or "(none)": total
             for line_item_type, total in store.rows(
@@ -128,6 +159,7 @@ def reconcile(
                 computed=computed or 0.0,
                 expected=expected_totals.get(billing_period),
                 charge_type_breakdown=breakdown,
+                complete=_is_complete(billing_period, last_seen),
             )
         )
 
