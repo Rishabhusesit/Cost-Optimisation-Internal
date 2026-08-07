@@ -167,6 +167,21 @@ def probe(
     return results
 
 
+def _search_expression(
+    namespace: str, dimension: str | None, metric: str, *, aggregate: bool
+) -> str:
+    """A CloudWatch metric-math SEARCH, optionally summed.
+
+    With SUM it gives one total for the service; without, one series per
+    resource. Built here so the quoting is written once — nesting single
+    quotes inside an f-string inside a JSON payload is easy to get wrong and
+    silently returns nothing when it is.
+    """
+    selector = f"{{{namespace},{dimension}}}" if dimension else f"{{{namespace}}}"
+    search = "SEARCH('" + selector + ' MetricName="' + metric + "\"', 'Sum', 3600)"
+    return f"SUM({search})" if aggregate else search
+
+
 def _sum_metric(
     session, region, namespace, metric, start, end, window_days, dimension=None
 ) -> float | None:
@@ -188,14 +203,12 @@ def _sum_metric(
         if not client.list_metrics(Namespace=namespace, MetricName=metric).get("Metrics"):
             return None
 
-        selector = f"{{{namespace},{dimension}}}" if dimension else f"{{{namespace}}}"
         response = client.get_metric_data(
             MetricDataQueries=[
                 {
                     "Id": "total",
-                    "Expression": (
-                        f"SUM(SEARCH('{selector} MetricName=\"{metric}\"', "
-                        f"'Sum', 3600))"
+                    "Expression": _search_expression(
+                        namespace, dimension, metric, aggregate=True
                     ),
                     "ReturnData": True,
                 }
@@ -211,6 +224,121 @@ def _sum_metric(
         if result.get("Id") == "total":
             return float(sum(result.get("Values") or []))
     return 0.0
+
+
+@dataclass(frozen=True)
+class ResourceActivity:
+    """One resource's own activity, not its service's."""
+
+    service: str
+    resource: str          # the dimension value: instance id, table name, ...
+    metric: str
+    value: float
+    region: str
+    window_days: int
+
+    @property
+    def idle(self) -> bool:
+        return self.value <= 0.0
+
+
+def probe_resources(
+    services: list[str],
+    *,
+    profile: str | None = None,
+    regions: tuple[str, ...] | None = None,
+    window_days: int = DEFAULT_WINDOW_DAYS,
+) -> list[ResourceActivity]:
+    """Activity for each individual resource, not each service.
+
+    Service-level totals answer "is anything using this service", which hides
+    the case that matters most: nine dead instances beside one busy one look
+    exactly like ten healthy ones. SEARCH returns a series per resource, so
+    dropping the SUM gives the per-resource answer at the same API cost.
+    """
+    import boto3
+
+    if not regions:
+        return []
+
+    end = datetime.now(timezone.utc)
+    start = end - timedelta(days=window_days)
+
+    try:
+        session = boto3.Session(profile_name=profile) if profile else boto3.Session()
+    except Exception:
+        return []
+
+    tasks = [
+        (service, *ACTIVITY_METRICS[service], region)
+        for service in services
+        if service in ACTIVITY_METRICS and ACTIVITY_METRICS[service][2]
+        for region in regions
+    ]
+
+    found: list[ResourceActivity] = []
+    with futures.ThreadPoolExecutor(max_workers=min(16, max(len(tasks), 1))) as pool:
+        submitted = {
+            pool.submit(
+                _per_resource, session, region, namespace, metric, dimension,
+                start, end, window_days,
+            ): (service, region)
+            for service, namespace, metric, dimension, region in tasks
+        }
+        for future in futures.as_completed(submitted):
+            service, region = submitted[future]
+            try:
+                rows = future.result()
+            except Exception:
+                continue
+            for resource, value, metric in rows:
+                found.append(
+                    ResourceActivity(
+                        service=service, resource=resource, metric=metric,
+                        value=value, region=region, window_days=window_days,
+                    )
+                )
+    return found
+
+
+def _per_resource(
+    session, region, namespace, metric, dimension, start, end, window_days
+) -> list[tuple[str, float, str]]:
+    """One row per resource publishing this metric in this region."""
+    try:
+        client = session.client("cloudwatch", region_name=region)
+        if not client.list_metrics(Namespace=namespace, MetricName=metric).get("Metrics"):
+            return []
+
+        response = client.get_metric_data(
+            MetricDataQueries=[
+                {
+                    "Id": "per_resource",
+                    # No SUM: one series per resource is exactly the point.
+                    "Expression": _search_expression(
+                        namespace, dimension, metric, aggregate=False
+                    ),
+                    "ReturnData": True,
+                }
+            ],
+            StartTime=start,
+            EndTime=end,
+            ScanBy="TimestampAscending",
+            MaxDatapoints=100_800,
+        )
+    except Exception:
+        return []
+
+    rows = []
+    for result in response.get("MetricDataResults", []):
+        label = result.get("Label") or ""
+        # SEARCH labels each series with its dimension value, sometimes
+        # prefixed by the metric name.
+        resource = label.split()[-1] if label else ""
+        if not resource:
+            continue
+        rows.append((resource, float(sum(result.get("Values") or [])), metric))
+    return rows
 
 
 def dormancy(activities: list[Activity]) -> tuple[int, int]:

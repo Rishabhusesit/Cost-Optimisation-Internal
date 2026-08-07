@@ -101,6 +101,14 @@ def check(
 
     for finding in findings:
         console.print(f"[bold]{_money(finding.monthly_saving)}/month[/bold] — {finding.title}")
+        # Two findings can share a title and be different resources — a Client
+        # VPN endpoint bills per subnet association, so an idle one appears
+        # once per association. Naming the resource is what tells them apart.
+        if finding.resource_id:
+            shown = finding.resource_id
+            if len(shown) > 72:
+                shown = "…" + shown[-71:]
+            console.print(f"  [dim]{shown}[/dim]")
         console.print(f"  Why: {finding.evidence[0]}")
         console.print(f"  Do:  {finding.fix}")
         console.print(f"  [dim]Risk if wrong: {finding.failure_statement}[/dim]\n")
@@ -533,6 +541,14 @@ def _assemble(
         months=max(len(_complete_periods(store)), 1),
     )
     findings += dormant_findings
+
+    # Per-resource, so a dead instance beside a busy one is not hidden by its
+    # service's total.
+    findings += dormant_analysis.per_resource(
+        store,
+        activity_collect.probe_resources(services, profile=profile, regions=regions),
+        months=max(len(_complete_periods(store)), 1),
+    )
 
     # Free Tier allowances are not in the bill, so a small charge sitting just
     # over one is invisible without them. Free to fetch, and skipped silently

@@ -19,7 +19,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 from cloudlens.analyze.findings import Confidence, Finding, Risk, WasteClass
-from cloudlens.collect.activity import Activity
+from cloudlens.collect.activity import Activity, ResourceActivity
 from cloudlens.ingest.cur import LINES
 from cloudlens.store import Store
 
@@ -134,6 +134,106 @@ def analyse(
         findings.insert(0, _account_finding(verdict, activities))
 
     return findings, verdict
+
+
+def per_resource(
+    store: Store,
+    resources: list[ResourceActivity],
+    *,
+    months: int = 1,
+    min_saving: float = 0.50,
+) -> list[Finding]:
+    """Individual resources doing nothing, inside services that are busy.
+
+    A service-level total answers "is anything using this", which hides the
+    case that matters most: nine dead instances beside one busy one look
+    exactly like ten healthy ones.
+
+    Pricing needs resource-level cost, which only the billing export carries.
+    Without it the resource is still named — knowing *which* instance is idle
+    is useful even when we cannot say what it costs — but no figure is claimed.
+    """
+    idle = [r for r in resources if r.idle]
+    if not idle:
+        return []
+
+    cost_by_resource = _spend_by_resource(store, months)
+    findings = []
+
+    for index, resource in enumerate(
+        sorted(idle, key=lambda r: -cost_by_resource.get(r.resource, 0.0)), start=1
+    ):
+        cost = cost_by_resource.get(resource.resource, 0.0)
+        priced = cost >= min_saving
+        if cost_by_resource and not priced:
+            continue
+
+        findings.append(
+            Finding(
+                id=f"idle-resource-{index:03d}",
+                rule_id="resource-with-no-activity",
+                title=f"{resource.resource} is running but doing nothing",
+                waste_class=WasteClass.IDLE,
+                monthly_saving=cost if priced else 0.0,
+                confidence=Confidence.MEASURED if priced else Confidence.BOUNDED,
+                risk=Risk.HIGH,
+                evidence=[
+                    f"{resource.metric} over {resource.window_days} days: zero, "
+                    f"in {resource.region}",
+                    (
+                        f"${cost:,.2f}/month billed for this resource"
+                        if priced
+                        else "Cost Explorer reports no per-resource cost, so this "
+                        "one is named but not priced — the billing export would "
+                        "give the figure"
+                    ),
+                    "Its service is otherwise active, so a service-level check "
+                    "would have missed this entirely",
+                ],
+                blast_radius=(
+                    "Whatever this resource serves loses it. It is idle, not "
+                    "necessarily unwanted."
+                ),
+                rollback="Recreate it, if its configuration is in code.",
+                failure_statement=(
+                    "Zero activity for a month is strong evidence and not proof. "
+                    "A standby, a failover target and something waiting on a "
+                    "release all look identical from here."
+                ),
+                fix=f"Confirm nothing depends on {resource.resource}, then stop or delete it.",
+                resource_id=resource.resource,
+                region=resource.region,
+                lens="AWS Well-Architected Framework",
+                best_practice="COST04-BP02",
+                detail={
+                    "service": resource.service,
+                    "resource": resource.resource,
+                    "metric": resource.metric,
+                },
+            )
+        )
+    return findings
+
+
+def _spend_by_resource(store: Store, months: int) -> dict[str, float]:
+    """Per-resource cost, when the bill carries resource ids at all."""
+    rows = store.rows(
+        f"""
+        SELECT resource_id, SUM(net_amortized_cost)
+        FROM {LINES}
+        WHERE resource_id IS NOT NULL AND resource_id <> ''
+        GROUP BY 1
+        """
+    )
+    divisor = max(months, 1)
+    out: dict[str, float] = {}
+    for resource_id, total in rows:
+        out[resource_id] = (total or 0.0) / divisor
+        # Bills name resources by ARN; CloudWatch names them by id.
+        tail = str(resource_id).rsplit("/", 1)[-1].rsplit(":", 1)[-1]
+        if tail and tail != resource_id:
+            out[tail] = out.get(tail, 0.0) + (total or 0.0) / divisor
+    return out
 
 
 def _account_finding(verdict: Verdict, activities: list[Activity]) -> Finding:
