@@ -359,4 +359,20 @@ def build_server():
 
 
 def main() -> None:
+    # `uvx cloudlens-mcp check` runs *this*, because uvx picks the command
+    # matching the package name — so a user reaching for the CLI gets a server
+    # that waits on stdin, reads EOF and exits silently having done nothing.
+    # Silence looks like a broken install. Say what happened instead.
+    import sys
+
+    if len(sys.argv) > 1:
+        print(
+            f"cloudlens-mcp is the MCP server and takes no arguments; it speaks "
+            f"JSON-RPC on stdin.\n\n"
+            f"For the command line, ask for the CLI by name:\n"
+            f"    uvx --from cloudlens-mcp cloudlens {' '.join(sys.argv[1:])}\n",
+            file=sys.stderr,
+        )
+        raise SystemExit(2)
+
     build_server().run()

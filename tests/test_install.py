@@ -90,3 +90,23 @@ def test_install_refuses_to_overwrite_a_config_it_cannot_parse(tmp_path):
     )
     assert result.exit_code == 1
     assert config.read_text() == "{not json"
+
+
+def test_the_server_entry_point_rejects_cli_arguments():
+    """`uvx cloudlens-mcp check` reaches the server, not the CLI.
+
+    uvx runs the command matching the package name, so the most natural thing
+    a user types lands here. Exiting 0 in silence is indistinguishable from a
+    broken install; it has to say where the CLI actually is.
+    """
+    import subprocess
+    import sys
+
+    result = subprocess.run(
+        [sys.executable, "-c",
+         "import sys; sys.argv=['cloudlens-mcp','check'];"
+         "from cloudlens.mcp.server import main; main()"],
+        capture_output=True, text=True,
+    )
+    assert result.returncode == 2
+    assert "--from cloudlens-mcp cloudlens check" in result.stderr

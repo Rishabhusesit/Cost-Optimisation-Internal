@@ -70,8 +70,11 @@ discrepancy instead of a savings figure.
 Nothing to install:
 
 ```bash
-uvx cloudlens-mcp check --profile prod
+uvx --from cloudlens-mcp cloudlens check --profile prod
 ```
+
+(`--from` names the package, `cloudlens` names the command inside it. Bare
+`uvx cloudlens-mcp` starts the MCP server instead, which is the other half.)
 
 Or clone it, to run the tests or work on it:
 
@@ -178,10 +181,11 @@ Two ways, both read-only.
 ```
 
 **Nothing to clone and nothing to install.** `uvx` fetches the package, builds
-a throwaway environment and runs it. Same for the CLI:
+a throwaway environment and runs it. The CLI is the same package, asked for by
+command name:
 
 ```bash
-uvx cloudlens-mcp check --profile prod
+uvx --from cloudlens-mcp cloudlens check --profile prod
 ```
 
 Replace `@latest` with `==0.1.0` when you want a pinned version.
@@ -192,7 +196,7 @@ Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 **Skill.** One command, which also has nothing to clone:
 
 ```bash
-uvx cloudlens-mcp install
+uvx --from cloudlens-mcp cloudlens install
 ```
 
 It writes the skill to `~/.claude/skills/cloudlens/` and prints the MCP entry
