@@ -70,7 +70,7 @@ discrepancy instead of a savings figure.
 Nothing to install:
 
 ```bash
-uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens check --profile prod
+uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens check --profile prod
 ```
 
 Or clone it, to run the tests or work on it:
@@ -170,7 +170,7 @@ Two ways, both read-only.
   "mcpServers": {
     "cloudlens": {
       "command": "uvx",
-      "args": ["--from", "git+https://github.com/YOUR-ORG/cloudlens", "cloudlens-mcp"],
+      "args": ["--from", "git+https://github.com/ashwinikumar251-work/cloudlens", "cloudlens-mcp"],
       "env": { "AWS_PROFILE": "your-readonly-profile" }
     }
   }
@@ -181,7 +181,7 @@ Two ways, both read-only.
 in a throwaway environment and runs it. Same for the CLI:
 
 ```bash
-uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens check --profile prod
+uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens check --profile prod
 ```
 
 Pin a revision with `@tag` or `@sha` when you want reproducibility.
@@ -192,7 +192,7 @@ Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 **Skill.** One command, which also has nothing to clone:
 
 ```bash
-uvx --from git+https://github.com/YOUR-ORG/cloudlens cloudlens install
+uvx --from git+https://github.com/ashwinikumar251-work/cloudlens cloudlens install
 ```
 
 It writes the skill to `~/.claude/skills/cloudlens/` and prints the MCP entry

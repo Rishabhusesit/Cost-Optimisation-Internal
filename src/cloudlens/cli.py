@@ -1264,7 +1264,7 @@ def _install_origin() -> str:
     root = Path(cloudlens.__file__).resolve().parents[2]
     if (root / ".git").exists():
         return str(root)
-    return "git+https://github.com/YOUR-ORG/cloudlens"
+    return "git+https://github.com/ashwinikumar251-work/cloudlens"
 
 
 @app.command()
