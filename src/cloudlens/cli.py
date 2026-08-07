@@ -525,6 +525,7 @@ def _assemble(
             "WHERE product_code IS NOT NULL AND product_code <> ''"
         )
     ]
+    # Region discovery must not abort the run either.
     regions = tuple(
         row[0] for row in store.rows(
             "SELECT DISTINCT region FROM cur_lines "
@@ -535,19 +536,44 @@ def _assemble(
         from cloudlens.ingest import costexplorer as _ce
         regions = _ce.active_regions(profile=profile)
 
-    activities = activity_collect.probe(services, profile=profile, regions=regions)
+    months = max(len(_complete_periods(store)), 1)
+
+    def _optional(label, work):
+        """Run an enrichment, or carry on without it.
+
+        Everything here needs a live AWS API. The bill-derived findings do not,
+        and losing the whole run to one throttled CloudWatch call would trade a
+        complete answer for no answer at all.
+        """
+        try:
+            return work()
+        except Exception as exc:  # noqa: BLE001 - degrade, never abort
+            console.print(
+                f"[yellow]Could not check {label}:[/yellow] "
+                f"{type(exc).__name__}. Continuing without it."
+            )
+            return []
+
+    activities = _optional(
+        "service activity",
+        lambda: activity_collect.probe(services, profile=profile, regions=regions),
+    )
     dormant_findings, dormancy = dormant_analysis.analyse(
-        store, activities,
-        months=max(len(_complete_periods(store)), 1),
+        store, activities, months=months
     )
     findings += dormant_findings
 
     # Per-resource, so a dead instance beside a busy one is not hidden by its
     # service's total.
-    findings += dormant_analysis.per_resource(
-        store,
-        activity_collect.probe_resources(services, profile=profile, regions=regions),
-        months=max(len(_complete_periods(store)), 1),
+    findings += _optional(
+        "individual resources",
+        lambda: dormant_analysis.per_resource(
+            store,
+            activity_collect.probe_resources(
+                services, profile=profile, regions=regions
+            ),
+            months=months,
+        ),
     )
 
     # Free Tier allowances are not in the bill, so a small charge sitting just
@@ -559,8 +585,7 @@ def _assemble(
     allowances = freetier_collect.fetch(profile=profile)
     if allowances:
         findings += freetier_analysis.analyse(
-            store, allowances,
-            months=max(len([p for p, _, c in _complete_periods(store)]), 1),
+            store, allowances, months=max(len(_complete_periods(store)), 1)
         )
 
     # Usage-shape findings need no repo and no telemetry — they come from the
