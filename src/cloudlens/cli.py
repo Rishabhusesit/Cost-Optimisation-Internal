@@ -1382,5 +1382,21 @@ def demo(
     )
 
 
+def main() -> None:
+    """Entry point that turns access failures into sentences.
+
+    A missing Cost Explorer permission is the most likely thing to go wrong on
+    a first run, and it used to surface as a botocore traceback — which tells
+    the user their tool is broken rather than that their credential is.
+    """
+    from cloudlens.ingest.costexplorer import AccessProblem
+
+    try:
+        app()
+    except AccessProblem as problem:
+        console.print(f"\n[red]{problem}[/red]")
+        raise SystemExit(1) from None
+
+
 if __name__ == "__main__":
-    app()
+    main()

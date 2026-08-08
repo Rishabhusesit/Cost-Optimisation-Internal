@@ -66,6 +66,30 @@ def _finding_dict(finding) -> dict[str, Any]:
     }
 
 
+def _guarded(fn):
+    """Return an access failure as an answer instead of raising at the agent.
+
+    An MCP tool that throws gives the model a stack trace to interpret. It
+    will usually apologise and guess. A named error with a remedy lets it tell
+    the user what to grant.
+    """
+    from functools import wraps
+
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        from cloudlens.ingest.costexplorer import AccessProblem
+
+        try:
+            return fn(*args, **kwargs)
+        except AccessProblem as problem:
+            return json.dumps(
+                {"error": "access", "message": str(problem), "findings": []},
+                indent=2,
+            )
+
+    return wrapper
+
+
 def _serialise(value: Any) -> Any:
     if is_dataclass(value) and not isinstance(value, type):
         return asdict(value)
@@ -89,6 +113,7 @@ def build_server():
     )
 
     @mcp.tool()
+    @_guarded
     def what_is_wasting_money(
         profile: str | None = None,
         cur: str | None = None,
@@ -145,6 +170,7 @@ def build_server():
         )
 
     @mcp.tool()
+    @_guarded
     def what_was_not_examined(
         profile: str | None = None, cur: str | None = None
     ) -> str:
@@ -193,6 +219,7 @@ def build_server():
         )
 
     @mcp.tool()
+    @_guarded
     def what_changed(profile: str | None = None, cur: str | None = None) -> str:
         """Explain a bill that moved: growth, the services driving it, and spikes.
 
@@ -242,6 +269,7 @@ def build_server():
             )
 
     @mcp.tool()
+    @_guarded
     def free_tier_status(profile: str | None = None) -> str:
         """Free Tier allowances and how close this account is to each.
 
@@ -282,6 +310,7 @@ def build_server():
         )
 
     @mcp.tool()
+    @_guarded
     def show_fix(
         finding_id: str,
         repo: str,

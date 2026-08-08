@@ -61,6 +61,44 @@ class Ingested:
         ]
 
 
+class AccessProblem(RuntimeError):
+    """A credential that cannot read the bill, said in words.
+
+    Cost Explorer is a separate permission from everything else, and member
+    accounts in an organisation routinely withhold it — so this is the first
+    thing a new user hits, not an edge case. A botocore traceback answers none
+    of the three questions they have: what failed, whose fault, what to do.
+    """
+
+
+def _explain(exc: Exception, profile: str | None) -> Exception:
+    code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
+    named = f" --profile {profile}" if profile else ""
+
+    if code in ("AccessDeniedException", "AccessDenied", "UnauthorizedOperation"):
+        return AccessProblem(
+            "This credential cannot read Cost Explorer.\n\n"
+            "  Grant it ce:GetCostAndUsage. In an organisation the management "
+            "account also has to turn on member access:\n"
+            "      Billing console → Cost Management Preferences → "
+            "Linked account access\n\n"
+            f"  Check who you are with: aws sts get-caller-identity{named}\n"
+            "  Or point at a billing export instead, which needs only S3 read: "
+            "--cur s3://bucket/prefix/"
+        )
+    if code in ("ExpiredToken", "ExpiredTokenException", "InvalidClientTokenId"):
+        return AccessProblem(
+            f"These credentials have expired. Refresh them — for SSO that is "
+            f"`aws sso login{named}`."
+        )
+    if code == "DataUnavailableException":
+        return AccessProblem(
+            "Cost Explorer has no data for this account yet. It takes about 24 "
+            "hours after first activation before anything is queryable."
+        )
+    return exc
+
+
 def ingest(
     store: Store,
     *,
@@ -92,7 +130,10 @@ def ingest(
         if token:
             kwargs["NextPageToken"] = token
 
-        response = client.get_cost_and_usage(**kwargs)
+        try:
+            response = client.get_cost_and_usage(**kwargs)
+        except Exception as exc:
+            raise _explain(exc, profile) from exc
         requests += 1
 
         for period in response["ResultsByTime"]:
