@@ -249,3 +249,31 @@ def new_resources(store: Store, *, limit: int = 15, min_cost: float = 1.0):
         """,
         [latest, latest],
     )
+
+
+def current_run_rate(store: Store) -> float | None:
+    """What the latest period is on course to cost for a full month.
+
+    The trailing average answers "what has this account been costing". A
+    saving answers "what stops being spent from here". Those are the same
+    number only on an account whose spend is flat, and a bill that just
+    acquired a new charge is exactly the case where they are not.
+
+    Extrapolated from the days actually observed in the newest period, so a
+    month three days in is scaled by its own daily rate rather than assumed to
+    be nearly over.
+    """
+    rows = store.rows(
+        f"""
+        SELECT SUM(net_amortized_cost), COUNT(DISTINCT usage_start)
+        FROM {LINES}
+        WHERE billing_period = (SELECT MAX(billing_period) FROM {LINES})
+        """
+    )
+    if not rows:
+        return None
+
+    cost, days = rows[0]
+    if not cost or not days or days <= 0:
+        return None
+    return float(cost) / float(days) * 30.4

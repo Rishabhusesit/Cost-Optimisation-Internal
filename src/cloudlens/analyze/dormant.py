@@ -177,7 +177,7 @@ def per_resource(
     for name, found in shapes.items():
         priced_at = shape_model.price(
             store, found,
-            sharing=population.get(found.usage_type_fragment, 1),
+            sharing=population.get((found.region, found.usage_type_fragment), 1),
             months=months,
         )
         if priced_at:

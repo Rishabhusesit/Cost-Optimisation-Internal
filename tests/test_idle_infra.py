@@ -56,8 +56,9 @@ def store():
     with Store() as s:
         s.sql("""
             CREATE TABLE cur_lines AS SELECT * FROM (VALUES
-                ('EC2 - Other', 'NatGateway-Hours', 1440.0, 177.26)
-            ) AS t(product_code, usage_type, usage_amount, net_amortized_cost)
+                ('EC2 - Other', 'NatGateway-Hours', 'us-east-1', 1440.0, 177.26)
+            ) AS t(product_code, usage_type, region, usage_amount,
+                   net_amortized_cost)
         """)
         yield s
 

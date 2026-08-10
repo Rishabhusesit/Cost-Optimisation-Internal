@@ -35,9 +35,15 @@ def store():
         s.sql("""
             CREATE TABLE cur_lines AS SELECT * FROM (VALUES
                 ('Amazon Relational Database Service',
-                 'APS3-Multi-AZUsage:db.t4g.small', 485.1, 40.74),
-                ('Tax', 'APS3-Multi-AZUsage:db.t4g.small', 0.0, 7.34)
-            ) AS t(product_code, usage_type, usage_amount, net_amortized_cost)
+                 'APS3-Multi-AZUsage:db.t4g.small', 'ap-south-1', 485.1, 40.74),
+                ('Tax', 'APS3-Multi-AZUsage:db.t4g.small', 'ap-south-1', 0.0, 7.34),
+                -- The same class in another region. It must not be summed in:
+                -- a usage type carries a regional prefix, so matching the
+                -- fragment alone conflates every region an account runs in.
+                ('Amazon Relational Database Service',
+                 'USE1-Multi-AZUsage:db.t4g.small', 'us-east-1', 9999.0, 999.00)
+            ) AS t(product_code, usage_type, region, usage_amount,
+                   net_amortized_cost)
         """)
         yield s
 
@@ -73,6 +79,12 @@ def test_tax_rows_do_not_inflate_the_hourly_rate(store):
     """Tax carries cost with no hours; including it would skew the rate."""
     _, basis = price(store, MULTI_AZ_SMALL, sharing=1, months=1)
     assert "$0.0840/hour" in basis
+
+
+def test_another_region_is_not_summed_into_this_one(store):
+    """A single-region account cannot tell these apart; every other kind can."""
+    amount, _ = price(store, MULTI_AZ_SMALL, sharing=2, months=3)
+    assert amount == pytest.approx(6.79, abs=0.01), "us-east-1 leaked in"
 
 
 def test_a_shape_absent_from_the_bill_stays_unpriced(store):

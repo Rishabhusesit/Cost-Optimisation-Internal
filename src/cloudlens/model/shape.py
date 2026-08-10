@@ -67,11 +67,12 @@ def describe(
                 # and other regions may still answer.
                 continue
 
-    population: dict[str, int] = {}
+    # Keyed by region as well as shape, for the same reason: two db.t4g.small
+    # instances in different regions do not share a bill line.
+    population: dict[tuple[str, str], int] = {}
     for found in everything.values():
-        population[found.usage_type_fragment] = (
-            population.get(found.usage_type_fragment, 0) + 1
-        )
+        key = (found.region, found.usage_type_fragment)
+        population[key] = population.get(key, 0) + 1
 
     return (
         {name: s for name, s in everything.items() if name in wanted},
@@ -151,14 +152,20 @@ def price(
     """
     from cloudlens.ingest.cur import LINES
 
+    # Scoped to the resource's own region. A usage type carries a regional
+    # prefix (APS3-, USE1-), so matching the fragment alone sums an instance
+    # class across every region an account runs in — right on a single-region
+    # account and wrong everywhere else. NULL region is tolerated because some
+    # bill rows carry no region at all.
     rows = store.rows(
         f"""
         SELECT SUM(net_amortized_cost), SUM(usage_amount)
         FROM {LINES}
         WHERE usage_type LIKE ?
           AND usage_amount > 0
+          AND (region = ? OR region IS NULL OR region = '')
         """,
-        [f"%{shape.usage_type_fragment}%"],
+        [f"%{shape.usage_type_fragment}%", shape.region],
     )
     if not rows:
         return None

@@ -75,3 +75,63 @@ def test_a_finding_never_divides_by_more_periods_than_it_appeared_in(store):
     # Priced from the latest period alone, so three periods of bill history
     # cannot shrink it.
     assert float(found[0].monthly_saving) > 100
+
+
+def test_a_penalty_that_already_stopped_is_not_reported_as_ongoing():
+    """The generality bug the run-rate change introduced.
+
+    Pricing from "the latest period that carried a penalty" is identical to
+    "the latest period" only on an account still paying one. On an account
+    that upgraded three months ago they differ, and the rule reported an
+    ongoing $364.80/month for a charge that had ended — a rule fitted to the
+    single account it was written against.
+    """
+    with Store() as store:
+        store.sql("""
+            CREATE TABLE cur_lines AS SELECT * FROM (VALUES
+                ('Amazon EKS','USE1-AmazonEKS-Hours:extendedSupport','c',
+                 'us-east-1', 24.0, 12.00, '2026-05', DATE '2026-05-02'),
+                ('Amazon EKS','USE1-AmazonEKS-Hours:perCluster','c',
+                 'us-east-1', 730.0, 73.00, '2026-08', DATE '2026-08-01')
+            ) AS t(product_code, usage_type, resource_id, region,
+                   usage_amount, net_amortized_cost, billing_period, usage_start)
+        """)
+        found = [f for f in engine.run(store, months=4)
+                 if f.rule_id == "eks-extended-support"]
+
+    assert not found, "reported a charge that stopped three months ago"
+
+
+def test_the_share_is_measured_against_where_the_bill_is_heading():
+    """A forward-looking saving over a trailing average compares two periods.
+
+    On a real account a penalty that began twelve days before the run made the
+    report read "87% of the bill"; against the run rate it is about 43%.
+    """
+    from cloudlens.analyze.trends import current_run_rate
+
+    with Store() as store:
+        store.sql("""
+            CREATE TABLE cur_lines AS SELECT * FROM (VALUES
+                ('Amazon EKS','USE1-x','c','us-east-1', 1.0, 100.00,
+                 '2026-07', DATE '2026-07-01'),
+                ('Amazon EKS','USE1-x','c','us-east-1', 1.0, 300.00,
+                 '2026-08', DATE '2026-08-01')
+            ) AS t(product_code, usage_type, resource_id, region,
+                   usage_amount, net_amortized_cost, billing_period, usage_start)
+        """)
+        # One observed day of the newest period at $300 scales to a month.
+        assert current_run_rate(store) == pytest.approx(300 * 30.4)
+
+
+def test_no_billing_data_yields_no_run_rate():
+    with Store() as store:
+        store.sql("""
+            CREATE TABLE cur_lines AS SELECT * FROM (VALUES
+                ('x','y','z','us-east-1', 0.0, 0.0, '2026-08', DATE '2026-08-01')
+            ) AS t(product_code, usage_type, resource_id, region,
+                   usage_amount, net_amortized_cost, billing_period, usage_start)
+        """)
+        from cloudlens.analyze.trends import current_run_rate
+
+        assert current_run_rate(store) is None

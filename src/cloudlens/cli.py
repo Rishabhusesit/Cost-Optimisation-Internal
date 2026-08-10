@@ -68,6 +68,14 @@ def check(
                 spend = sum(total for _, total, _ in summary)
                 partial_only = bool(summary)
 
+            # What the account is on course to spend, as distinct from what it
+            # averaged. Savings are forward-looking — they say what stops being
+            # spent from here — so dividing one by a trailing average compares
+            # two different periods. On a real account a penalty that began
+            # twelve days earlier made the report read "87% of the bill" when
+            # the honest share against the run rate was about 43%.
+            run_rate = _trends.current_run_rate(store) or spend
+
     # Three kinds of finding, and conflating them buried the answer.
     #
     # A headline is a conclusion about the whole account — it carries no dollar
@@ -107,7 +115,11 @@ def check(
         )
         return
 
-    share = f" ({total / spend * 100:.0f}% of the bill)" if spend > 0 else ""
+    denominator = max(spend, run_rate)
+    share = (
+        f" ({total / denominator * 100:.0f}% of the bill)"
+        if denominator > 0 else ""
+    )
     console.print(
         f"[bold green]{_money(total)} a month looks avoidable[/bold green]"
         f"{share}.\n"

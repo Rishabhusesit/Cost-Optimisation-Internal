@@ -50,10 +50,12 @@ SELECT
     1                                                     AS periods
 FROM cur_lines
 WHERE usage_type LIKE '%extendedSupport%'
-  AND billing_period = (
-      SELECT MAX(billing_period) FROM cur_lines
-      WHERE usage_type LIKE '%extendedSupport%'
-  )
+  -- The latest period of the whole bill, not the latest period that happened
+  -- to carry a penalty. Those are the same thing only on an account still
+  -- paying it. On one that upgraded months ago they are not, and taking the
+  -- latter reported an ongoing $364.80/month for a charge that had stopped -
+  -- a rule fitted to the account it was written against.
+  AND billing_period = (SELECT MAX(billing_period) FROM cur_lines)
 GROUP BY 1
 HAVING SUM(net_amortized_cost) > 1
 ORDER BY saving DESC
