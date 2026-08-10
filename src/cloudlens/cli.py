@@ -576,6 +576,7 @@ def _assemble(
         unallocated_pool=inventory.unattributed_spend(store),
     )
     from cloudlens.analyze import commitments as _commitments
+    from cloudlens.analyze import idle_infra
 
     findings = _commitments.analyse(_commitments.fetch(profile=profile))
     findings += engine.run(
@@ -654,6 +655,17 @@ def _assemble(
             months=months,
             profile=profile,
             regions=regions,
+        ),
+    )
+
+    # NAT gateways and load balancers bill by the hour and leave no trace in
+    # the bill when idle, so nothing that reads only the bill can see them.
+    findings += _optional(
+        "idle network infrastructure",
+        lambda: idle_infra.analyse(
+            store,
+            idle_infra.probe(profile=profile, regions=regions),
+            months=months,
         ),
     )
 
