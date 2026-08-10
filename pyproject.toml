@@ -3,7 +3,7 @@
 # `uvx cloudlens-mcp` resolves without arguments. (`cloudlens` alone is taken
 # on PyPI by an unrelated project.) The importable package stays `cloudlens`.
 name = "cloudlens-mcp"
-version = "0.4.0"
+version = "0.5.0"
 description = "Find avoidable AWS spend and prove it ties to your invoice. Read-only MCP server for Claude and Cursor."
 readme = "README.md"
 requires-python = ">=3.11"

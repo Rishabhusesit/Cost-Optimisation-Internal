@@ -190,7 +190,24 @@ def _run_rule(
     findings = []
     for index, row in enumerate(rows, start=1):
         values = dict(zip(columns, row))
-        saving = (values.get("saving") or 0.0) / max(months, 1)
+        # Divide by the periods this finding's own usage appeared in, not by
+        # every period in the bill. A charge that started recently did not
+        # exist in the earlier months, and averaging it over them understates
+        # what it costs from here on.
+        #
+        # Found on a real account: an EKS cluster crossed into extended
+        # support twelve days before the run, and $108 of penalty billed in
+        # nine days was reported as $55/month. The ongoing rate is about $365.
+        # Understating is a smaller sin than overstating and still wrong — it
+        # is the difference between a finding somebody acts on this week and
+        # one they file.
+        own_periods = values.get("periods")
+        divisor = (
+            int(own_periods)
+            if isinstance(own_periods, (int, float)) and own_periods >= 1
+            else months
+        )
+        saving = (values.get("saving") or 0.0) / max(min(divisor, months), 1)
         if saving < min_saving:
             continue
 

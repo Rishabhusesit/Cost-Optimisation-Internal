@@ -103,11 +103,17 @@ def test_arm_spend_is_not_counted_as_migratable(store):
 
 
 def test_eks_extended_support_is_read_off_the_bill(store):
-    """AWS writes the word into the usage type, so this is stated not inferred."""
+    """AWS writes the word into the usage type, so this is stated not inferred.
+
+    Priced at the run rate rather than the billed total — see
+    tests/test_run_rate.py. One day of 24 penalty-hours at $0.50 is $12, which
+    is $364.80 a month for as long as the cluster stays on the old version.
+    """
     _rows(store, """
         ('Amazon EKS','USE1-AmazonEKS-Hours:extendedSupport','cl-1','us-east-1',
-         441.3, 220.66, '2026-08')
+         24.0, 12.00, '2026-08')
     """)
     found = [f for f in engine.run(store, months=1)
              if f.rule_id == "eks-extended-support"]
-    assert found and float(found[0].monthly_saving) == pytest.approx(220.66)
+    assert found
+    assert float(found[0].monthly_saving) == pytest.approx(364.80, abs=1.0)

@@ -28,20 +28,38 @@ risk = "medium"
 # the usage type, so the bill states the fact outright. The whole charge
 # disappears on upgrade — this is not a discount, it is a penalty being paid.
 detect = """
+-- Priced at the current run rate, not averaged over the bill.
+--
+-- The penalty starts the day a version leaves standard support, so on a bill
+-- covering several months it is absent from most of them. Averaging spread
+-- $108 of charges billed in nine days across three periods and reported $55 a
+-- month for something running at roughly $365 -- understating a live, growing
+-- charge by six times, which is the difference between a finding somebody
+-- acts on this week and one they file.
+--
+-- Periods is reported as 1 so the engine does not divide again: this figure
+-- is already monthly.
 SELECT
     COALESCE(NULLIF(resource_id, ''), 'account-wide')     AS resource_id,
     MAX(region)                                           AS region,
-    SUM(net_amortized_cost)                               AS saving,
-    SUM(usage_amount)                                     AS penalty_hours,
-    COUNT(DISTINCT billing_period)                        AS periods
+    SUM(net_amortized_cost)
+        / NULLIF(COUNT(DISTINCT usage_start), 0) * 30.4   AS saving,
+    SUM(usage_amount)
+        / NULLIF(COUNT(DISTINCT usage_start), 0)          AS hours_per_day,
+    COUNT(DISTINCT usage_start)                           AS days_observed,
+    1                                                     AS periods
 FROM cur_lines
 WHERE usage_type LIKE '%extendedSupport%'
+  AND billing_period = (
+      SELECT MAX(billing_period) FROM cur_lines
+      WHERE usage_type LIKE '%extendedSupport%'
+  )
 GROUP BY 1
 HAVING SUM(net_amortized_cost) > 1
 ORDER BY saving DESC
 """
 evidence = [
-    "${saving:,.2f} of extended-support charges across {periods} billing period(s), over {penalty_hours:,.0f} cluster-hours",
+    "Billing {hours_per_day:,.1f} penalty-hours a day over the last {days_observed} day(s) — ${saving:,.2f}/month at that rate, and it does not stop until the cluster is upgraded",
     "EKS charges $0.60/hour for a cluster past end of standard support against $0.10/hour for a supported version — six times the price for the same control plane",
     "The bill names it: AWS writes 'extendedSupport' into the usage type, so this is stated rather than inferred",
 ]
