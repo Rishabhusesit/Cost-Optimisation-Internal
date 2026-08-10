@@ -575,7 +575,10 @@ def _assemble(
         repo_root=repo,
         unallocated_pool=inventory.unattributed_spend(store),
     )
-    findings = engine.run(
+    from cloudlens.analyze import commitments as _commitments
+
+    findings = _commitments.analyse(_commitments.fetch(profile=profile))
+    findings += engine.run(
         store,
         attributions=coverage.attributions,
         months=max(len(ingested.billing_periods), 1),
