@@ -588,7 +588,7 @@ def _assemble(
         unallocated_pool=inventory.unattributed_spend(store),
     )
     from cloudlens.analyze import commitments as _commitments
-    from cloudlens.analyze import idle_infra
+    from cloudlens.analyze import idle_infra, rightsize
 
     findings = _commitments.analyse(_commitments.fetch(profile=profile))
     findings += engine.run(
@@ -677,6 +677,16 @@ def _assemble(
         lambda: idle_infra.analyse(
             store,
             idle_infra.probe(profile=profile, regions=regions),
+            months=months,
+        ),
+    )
+
+    # EC2 BoxUsage was the largest unexamined category on every account tested.
+    findings += _optional(
+        "oversized instances",
+        lambda: rightsize.analyse(
+            store,
+            rightsize.probe(profile=profile, regions=regions),
             months=months,
         ),
     )
