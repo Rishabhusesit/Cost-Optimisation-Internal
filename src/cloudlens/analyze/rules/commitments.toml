@@ -1,0 +1,115 @@
+# Paying on-demand rates for capacity that never turns off.
+#
+# Written after the first fleet run found $7.56 on a $941 account and nothing
+# at all on two accounts holding $825/month of EC2 between them. The reason
+# was not a subtle one: every rule we had looked for waste in the shape of
+# something switched on that should be off, and these accounts have no such
+# thing. Their servers are meant to run. They are simply being bought at the
+# worst available price.
+#
+# Commitment coverage is the largest single lever in AWS cost and had no rule
+# at all, which is most of why a tool built elsewhere in the user's office
+# produced better numbers than this one.
+
+[[rule]]
+id = "eks-extended-support"
+title = "EKS cluster paying the extended-support penalty for an old Kubernetes version"
+waste_class = "price"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST07-BP01"
+confidence = "measured"
+risk = "medium"
+# When a Kubernetes version passes end of standard support, EKS keeps the
+# cluster running and raises the control-plane charge from $0.10/hour to
+# $0.60/hour. Six times the price, for the same cluster, as a deadline nobody
+# was watching.
+#
+# This is measured rather than derived: AWS puts the word extendedSupport in
+# the usage type, so the bill states the fact outright. The whole charge
+# disappears on upgrade — this is not a discount, it is a penalty being paid.
+detect = """
+SELECT
+    COALESCE(NULLIF(resource_id, ''), 'account-wide')     AS resource_id,
+    MAX(region)                                           AS region,
+    SUM(net_amortized_cost)                               AS saving,
+    SUM(usage_amount)                                     AS penalty_hours,
+    COUNT(DISTINCT billing_period)                        AS periods
+FROM cur_lines
+WHERE usage_type LIKE '%extendedSupport%'
+GROUP BY 1
+HAVING SUM(net_amortized_cost) > 1
+ORDER BY saving DESC
+"""
+evidence = [
+    "${saving:,.2f} of extended-support charges across {periods} billing period(s), over {penalty_hours:,.0f} cluster-hours",
+    "EKS charges $0.60/hour for a cluster past end of standard support against $0.10/hour for a supported version — six times the price for the same control plane",
+    "The bill names it: AWS writes 'extendedSupport' into the usage type, so this is stated rather than inferred",
+]
+fix = "Upgrade the cluster to a version still in standard support. The charge stops the hour the upgrade completes — there is nothing to negotiate and nothing to right-size."
+patch = { kind = "command", command = "aws eks list-clusters --query 'clusters' --output table && aws eks describe-cluster --name CLUSTER --query 'cluster.version'" }
+blast_radius = "A Kubernetes upgrade moves the API surface underneath every workload on the cluster. Removed APIs break deployments, and node groups have to follow the control plane."
+rollback = "There is none. EKS upgrades are one-way, so the rehearsal happens on a non-production cluster rather than afterwards."
+failure_statement = "The charge is certain and the upgrade is not free. An upgrade needs testing time from the people who own the workloads, and on a cluster running deprecated APIs that work is real. This says the penalty is avoidable, not that avoiding it costs nothing."
+
+[[rule]]
+id = "no-commitment-on-steady-compute"
+title = "Steady compute bought at on-demand prices with no commitment"
+waste_class = "price"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST07-BP01"
+confidence = "derived"
+risk = "medium"
+# On-demand is the price for capacity you might not want tomorrow. Anything
+# running around the clock for months is not that, and a Compute Savings Plan
+# prices the same instances roughly 28% lower for a one-year no-upfront
+# commitment. This rule quotes 20%, below what the plan actually offers,
+# because the exact rate varies by family and region and overstating is the
+# failure mode that discredits the whole report.
+#
+# It fires only where the account holds no commitment at all. A partially
+# covered account needs the uncovered fraction rather than the whole line, and
+# that is a different calculation than this one.
+detect = """
+SELECT
+    'account-wide'                          AS resource_id,
+    MAX(region)                             AS region,
+    SUM(spend) * 0.20                       AS saving,
+    SUM(spend)                              AS on_demand_spend,
+    SUM(hours)                              AS instance_hours,
+    COUNT(*)                                AS instance_types,
+    MAX(days)                               AS days,
+    MAX(periods)                            AS periods
+FROM (
+    SELECT
+        usage_type,
+        MAX(region)                         AS region,
+        SUM(net_amortized_cost)             AS spend,
+        SUM(usage_amount)                   AS hours,
+        COUNT(DISTINCT usage_start)         AS days,
+        COUNT(DISTINCT billing_period)      AS periods
+    FROM cur_lines
+    WHERE usage_type LIKE '%BoxUsage%'
+      AND usage_type NOT LIKE '%SpotUsage%'
+      AND NOT EXISTS (
+            SELECT 1 FROM cur_lines c
+            WHERE c.line_item_type LIKE '%SavingsPlan%'
+               OR c.line_item_type LIKE '%RIFee%'
+               OR c.line_item_type LIKE '%DiscountedUsage%'
+      )
+    GROUP BY 1
+    -- Steady means it ran essentially every hour of every day we can see.
+    -- Bursty capacity is what on-demand is correctly priced for.
+    HAVING SUM(usage_amount) >= COUNT(DISTINCT usage_start) * 24 * 0.9
+) steady
+HAVING SUM(spend) > 20
+"""
+evidence = [
+    "{instance_hours:,.0f} instance-hours across {instance_types} instance type(s) over {days} days — this capacity ran continuously, not occasionally",
+    "${on_demand_spend:,.2f} billed at on-demand rates across {periods} billing period(s), with no Savings Plan or Reserved Instance anywhere on this bill",
+    "A one-year no-upfront Compute Savings Plan prices the same instances about 28% lower; the figure here is 20%, deliberately below what the plan offers",
+]
+fix = "Buy a Compute Savings Plan sized to your steady-state hourly spend, not to your peak. Start at the floor of the last three months so the commitment is covered even in the quietest hour."
+patch = { kind = "command", command = "aws ce get-savings-plans-purchase-recommendation --savings-plans-type COMPUTE_SP --term-in-years ONE_YEAR --payment-option NO_UPFRONT --lookback-period-in-days SIXTY_DAYS" }
+blast_radius = "None to what is running. The commitment is financial: you owe the hourly amount for a year whether or not you use it."
+rollback = "There is none. Savings Plans cannot be cancelled or resized once bought, which is why the recommendation is to commit to the floor rather than the average."
+failure_statement = "This assumes the next year looks like the last three months. A migration off EC2, a move to another region, or a shutdown makes the commitment a bill for capacity you no longer run. Compute Savings Plans do at least follow you across instance family, size and region, so only leaving EC2 entirely strands them."

@@ -68,3 +68,55 @@ patch = { kind = "command", command = "aws apprunner list-services --query 'Serv
 blast_radius = "Pausing takes the service offline; requests fail rather than queue. Resuming is not instant, so anything depending on a cold start will notice."
 rollback = "Resume the service. Configuration, URL and image are preserved, and it returns in a few minutes."
 failure_statement = "A service deployed ahead of a launch, kept warm for a demo, or serving only health checks looks identical to an abandoned one from the bill. Zero requests says nobody has called it yet, not that nobody will."
+
+[[rule]]
+id = "fargate-x86-to-graviton"
+title = "Fargate running on x86 where Graviton costs 20% less"
+waste_class = "price"
+lens = "AWS Well-Architected Framework"
+best_practice = "COST05-BP04"
+confidence = "derived"
+risk = "medium"
+# AWS prices Fargate ARM at 80% of x86 for both vCPU and memory. The ratio is
+# a list-price relationship and enterprise discounts are percentage-based off
+# list, so the 20% holds under an EDP — which is why this is one of the few
+# places a published number can be used without overstating the saving the way
+# list-price estimates normally do.
+#
+# The rule only fires where ARM Fargate hours already exist on the same bill.
+# That is the difference between "you could save 20%" and "you have already
+# built arm64 images and run them here" — the second is a migration, the first
+# is a research project, and only the second is worth quoting a number for.
+detect = """
+SELECT
+    'account-wide'                                       AS resource_id,
+    MAX(region)                                          AS region,
+    SUM(CASE WHEN usage_type LIKE '%Fargate%'
+              AND usage_type NOT LIKE '%ARM%'
+             THEN net_amortized_cost * 0.20 ELSE 0 END)  AS saving,
+    SUM(CASE WHEN usage_type LIKE '%Fargate%'
+              AND usage_type NOT LIKE '%ARM%'
+             THEN net_amortized_cost ELSE 0 END)         AS x86_spend,
+    SUM(CASE WHEN usage_type LIKE '%Fargate-ARM%'
+             THEN net_amortized_cost ELSE 0 END)         AS arm_spend,
+    SUM(CASE WHEN usage_type LIKE '%Fargate-ARM%'
+             THEN usage_amount ELSE 0 END)               AS arm_hours,
+    COUNT(DISTINCT billing_period)                       AS periods
+FROM cur_lines
+WHERE usage_type LIKE '%Fargate%'
+HAVING SUM(CASE WHEN usage_type LIKE '%Fargate%'
+                 AND usage_type NOT LIKE '%ARM%'
+                THEN net_amortized_cost ELSE 0 END) > 10
+   AND SUM(CASE WHEN usage_type LIKE '%Fargate-ARM%'
+                THEN usage_amount ELSE 0 END) > 0
+"""
+evidence = [
+    "${x86_spend:,.2f} of Fargate on x86 across {periods} billing period(s), against ${arm_spend:,.2f} already running on ARM",
+    "Fargate ARM is priced at 80% of x86 for both vCPU-hours and GB-hours — a list-price ratio, so it survives an enterprise discount rather than being erased by one",
+    "{arm_hours:,.0f} ARM hours on this same bill means arm64 images already build and run in this account — this is a migration, not an evaluation",
+]
+fix = "Set the task definition's runtimePlatform.cpuArchitecture to ARM64 and rebuild the images for arm64. Move one service first and compare its metrics before doing the rest."
+patch = { kind = "command", command = "aws ecs list-task-definitions --status ACTIVE --query 'taskDefinitionArns' --output table" }
+blast_radius = "Anything with an x86-only dependency fails to start on ARM — most often a compiled extension, a vendored binary, or a base image with no arm64 tag. The failure is at task start, not silent."
+rollback = "Set cpuArchitecture back to X86_64 and redeploy the previous image. Task definitions are versioned, so this is a revision rollback."
+failure_statement = "The 20% is a price ratio, not a measurement of your workload. If a service needs more ARM vCPUs to hold the same latency, the saving shrinks and can vanish. Benchmark one service before assuming it holds across all of them."

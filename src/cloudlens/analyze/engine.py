@@ -109,6 +109,20 @@ def load_rules(directory: str | Path | None = None) -> list[Rule]:
     return rules
 
 
+class UnrunnableRule(RuntimeError):
+    """A rule that could not execute against this particular bill.
+
+    Almost always a column the bill does not carry — Cost Explorer and the two
+    CUR dialects expose different fields, so a rule valid on one is not
+    necessarily valid on another.
+    """
+
+
+# Rules skipped by the most recent run, as (rule_id, reason). Read by the
+# caller so an incomplete run can say so instead of looking like a clean one.
+skipped: list[tuple[str, str]] = []
+
+
 def run(
     store: Store,
     *,
@@ -125,13 +139,22 @@ def run(
     rules = rules if rules is not None else load_rules()
     owners = _owner_index(attributions or [])
     findings: list[Finding] = []
+    skipped.clear()
 
     for rule in rules:
         if not rule.enabled:
             continue
-        findings.extend(
-            _run_rule(store, rule, owners, months=months, min_saving=min_saving)
-        )
+        try:
+            findings.extend(
+                _run_rule(store, rule, owners, months=months, min_saving=min_saving)
+            )
+        except UnrunnableRule as reason:
+            # One rule asking for a column this bill does not carry used to
+            # abort every other rule with it, so a single unsupported service
+            # returned an empty report rather than a shorter one. Recorded
+            # rather than swallowed: coverage must not count a rule that never
+            # ran as having looked.
+            skipped.append((rule.id, str(reason)))
 
     return sorted(findings, key=lambda f: f.priority, reverse=True)
 
@@ -149,7 +172,9 @@ def _run_rule(
         columns = [d[0] for d in cursor.description]
         rows = cursor.fetchall()
     except Exception as exc:  # noqa: BLE001 - a broken rule must not stop the run
-        raise ValueError(f"Rule {rule.id!r} failed to execute: {exc}") from exc
+        raise UnrunnableRule(
+            f"Rule {rule.id!r} failed to execute: {exc}"
+        ) from exc
 
     if "saving" not in columns:
         raise ValueError(

@@ -22,7 +22,13 @@ SELECT
     SUM(net_amortized_cost)   AS saving,
     SUM(usage_amount)         AS idle_hours
 FROM cur_lines
-WHERE usage_type LIKE '%ElasticIP:IdleAddress%'
+-- AWS renamed this when it began charging for every public IPv4 in
+-- February 2024: what used to bill as ElasticIP:IdleAddress now bills as
+-- PublicIPv4:IdleAddress. Matching only the old name meant the rule quietly
+-- stopped firing on current bills - it found nothing on a real account
+-- holding 3,226 hours of unattached addresses.
+WHERE (usage_type LIKE '%ElasticIP:IdleAddress%'
+       OR usage_type LIKE '%PublicIPv4:IdleAddress%')
   AND net_amortized_cost > 0
 GROUP BY resource_id
 ORDER BY saving DESC
@@ -34,7 +40,7 @@ evidence = [
 fix = "Release the address, or attach it to the instance it was reserved for."
 patch = { kind = "command", command = "aws ec2 release-address --allocation-id {resource_id}" }
 # Replay: these line items simply would not have been billed.
-counterfactual = { kind = "remove", match = "usage_type LIKE '%ElasticIP:IdleAddress%' AND resource_id = '{resource_id}'" }
+counterfactual = { kind = "remove", match = "usage_type LIKE '%IdleAddress%' AND resource_id = '{resource_id}'" }
 blast_radius = "Anything hard-coded to this IP loses it permanently — released addresses are not recoverable."
 rollback = "None. Allocation is instant but you will receive a different address."
 failure_statement = "If this address is reserved for a planned cutover or allow-listed by a third party, releasing it breaks that integration."
