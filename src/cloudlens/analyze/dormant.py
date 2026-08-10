@@ -21,6 +21,7 @@ from dataclasses import dataclass
 from cloudlens.analyze.findings import Confidence, Finding, Risk, WasteClass
 from cloudlens.collect.activity import Activity, ResourceActivity
 from cloudlens.ingest.cur import LINES
+from cloudlens.model import shape as shape_model
 from cloudlens.store import Store
 
 # Above this share of measurable spend showing no activity, the honest report
@@ -142,6 +143,8 @@ def per_resource(
     *,
     months: int = 1,
     min_saving: float = 0.50,
+    profile: str | None = None,
+    regions: tuple[str, ...] = (),
 ) -> list[Finding]:
     """Individual resources doing nothing, inside services that are busy.
 
@@ -158,6 +161,29 @@ def per_resource(
         return []
 
     cost_by_resource = _spend_by_resource(store, months)
+
+    # Without a billing export the bill carries no resource ids, so every idle
+    # resource used to be demoted to an unpriced footnote — including, on a
+    # real account, an RDS instance a competing report led with at $61.32.
+    # Finding something and being unable to price it reads to the user exactly
+    # like not finding it. The service API knows the shape, the bill knows the
+    # rate for that shape, and together they price it exactly.
+    unpriced = [r.resource for r in idle if r.resource not in cost_by_resource]
+    shapes, population = (
+        shape_model.describe(unpriced, profile=profile, regions=regions)
+        if unpriced else ({}, {})
+    )
+    basis: dict[str, str] = {}
+    for name, found in shapes.items():
+        priced_at = shape_model.price(
+            store, found,
+            sharing=population.get(found.usage_type_fragment, 1),
+            months=months,
+        )
+        if priced_at:
+            cost_by_resource[name] = priced_at[0]
+            basis[name] = f"{found.detail} — {priced_at[1]}"
+
     findings = []
 
     for index, resource in enumerate(
@@ -181,11 +207,13 @@ def per_resource(
                     f"{resource.metric} over {resource.window_days} days: zero, "
                     f"in {resource.region}",
                     (
-                        f"${cost:,.2f}/month billed for this resource"
+                        f"${cost:,.2f}/month for this resource"
+                        + (f" — {basis[resource.resource]}"
+                           if resource.resource in basis else "")
                         if priced
-                        else "Cost Explorer reports no per-resource cost, so this "
-                        "one is named but not priced — the billing export would "
-                        "give the figure"
+                        else "Cost Explorer reports no per-resource cost and the "
+                        "service API did not describe this one, so it is named "
+                        "but not priced"
                     ),
                     "Its service is otherwise active, so a service-level check "
                     "would have missed this entirely",

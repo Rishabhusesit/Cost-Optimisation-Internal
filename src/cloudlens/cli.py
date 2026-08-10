@@ -652,6 +652,8 @@ def _assemble(
                 services, profile=profile, regions=regions
             ),
             months=months,
+            profile=profile,
+            regions=regions,
         ),
     )
 
