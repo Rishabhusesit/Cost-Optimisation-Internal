@@ -588,7 +588,7 @@ def _assemble(
         unallocated_pool=inventory.unattributed_spend(store),
     )
     from cloudlens.analyze import commitments as _commitments
-    from cloudlens.analyze import idle_infra, rightsize
+    from cloudlens.analyze import idle_infra, lifecycle_gaps, rightsize
 
     findings = _commitments.analyse(_commitments.fetch(profile=profile))
     findings += engine.run(
@@ -687,6 +687,18 @@ def _assemble(
         lambda: rightsize.analyse(
             store,
             rightsize.probe(profile=profile, regions=regions),
+            months=months,
+        ),
+    )
+
+    # Things that accumulate because nothing was set to remove them: build
+    # residue in ECR, and metrics no alarm reads.
+    findings += _optional(
+        "lifecycle gaps",
+        lambda: lifecycle_gaps.analyse(
+            store,
+            lifecycle_gaps.probe_ecr(profile=profile, regions=regions),
+            lifecycle_gaps.probe_metrics(profile=profile, regions=regions),
             months=months,
         ),
     )
