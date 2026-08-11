@@ -1296,6 +1296,65 @@ def report(
 
 
 @app.command()
+def doctor(
+    profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
+    region: str = typer.Option("us-east-1", "--region"),
+):
+    """Check a credential before trusting a report built with it.
+
+    The tool degrades quietly: a missing permission makes an analyser return
+    nothing, which reads exactly like that analyser finding nothing. Run this
+    first on any account that is not your own.
+    """
+    from cloudlens.collect import permissions
+
+    who = permissions.caller(profile=profile)
+    console.print(f"\n[bold]Credential[/bold]  {who or 'could not identify'}")
+
+    results = permissions.run(profile=profile, region=region)
+    if not results:
+        console.print("[red]No credentials found.[/red]")
+        raise typer.Exit(1)
+
+    table = Table(title="Permissions", title_justify="left", header_style="bold")
+    table.add_column("")
+    table.add_column("Action")
+    table.add_column("What it buys you")
+
+    for result in results:
+        mark = "[green]yes[/green]" if result.granted else (
+            "[red]NO[/red]" if result.blocking else "[yellow]no[/yellow]"
+        )
+        table.add_row(mark, result.check.action, result.check.unlocks)
+    console.print(table)
+
+    blocking = [r for r in results if r.blocking]
+    missing = [r for r in results if not r.granted and not r.blocking]
+
+    if blocking:
+        console.print(
+            "\n[red]Cannot run.[/red] Grant "
+            + ", ".join(r.check.action for r in blocking)
+            + " — without these there is no bill to read."
+        )
+        raise typer.Exit(1)
+
+    if missing:
+        console.print(
+            f"\n[yellow]{len(missing)} check(s) will be skipped.[/yellow] The "
+            "report will be correct but shorter, and it will say so rather "
+            "than presenting a partial answer as a complete one."
+        )
+    else:
+        console.print("\n[green]Everything cloudlens looks at is readable.[/green]")
+
+    console.print(
+        "[dim]Every action above is a read. See docs/iam-readonly-role.json "
+        "for a policy that grants exactly these and denies the rest.[/dim]"
+    )
+
+
+@app.command()
 def install(
     skills_dir: Path = typer.Option(
         Path.home() / ".claude" / "skills", "--skills-dir",

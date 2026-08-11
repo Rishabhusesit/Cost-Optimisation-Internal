@@ -85,7 +85,7 @@ uv run cloudlens demo
 uv run pytest
 ```
 
-Python 3.11+. Five dependencies: duckdb, boto3, rich, typer, openpyxl.
+Python 3.11+. Six dependencies: duckdb, boto3, rich, typer, openpyxl, mcp.
 The lockfile is committed, so installs are reproducible.
 
 ---
@@ -150,6 +150,7 @@ rates**, plus existing waste attached to the code being touched.
 
 | | |
 |---|---|
+| `doctor` | **Run this first on someone else's account.** What the credential can and cannot see |
 | `check` | **Start here.** What is wasting money, in plain English |
 | `scan` | Rate card and reconciliation |
 | `trends` · `profile` | What changed, what spiked, weekly usage rhythm |
@@ -161,6 +162,28 @@ rates**, plus existing waste attached to the code being touched.
 | `report` | Six-sheet spreadsheet for finance |
 
 ---
+
+## Giving it to someone else
+
+Run this first, on any account that is not your own:
+
+```bash
+uvx --from cloudlens-mcp cloudlens doctor --profile theirs
+```
+
+It checks the credential against every call the tool makes and says what each
+permission buys. This matters because cloudlens degrades quietly — a missing
+permission makes one analyser return nothing, which reads exactly like that
+analyser finding nothing, so a half-blind report looks like a clean account.
+
+[docs/iam-readonly-role.json](docs/iam-readonly-role.json) grants exactly the
+18 actions it needs and denies everything else by `NotAction`, so the grant
+and the guarantee are the same list. Every action is a read; there is no
+mutating AWS call anywhere in the codebase.
+
+The minimum to get any answer at all is `ce:GetCostAndUsage` plus
+`cloudwatch:ListMetrics` and `cloudwatch:GetMetricStatistics`. Everything else
+adds findings rather than enabling the tool.
 
 ## Use it from Claude
 
@@ -188,7 +211,7 @@ command name:
 uvx --from cloudlens-mcp cloudlens check --profile prod
 ```
 
-Replace `@latest` with `==0.1.0` when you want a pinned version.
+Replace `@latest` with `==0.8.0` when you want a pinned version.
 
 Six tools: `what_is_wasting_money`, `what_was_not_examined`, `what_changed`,
 `free_tier_status`, `show_fix`, `capabilities`.

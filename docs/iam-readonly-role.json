@@ -1,63 +1,98 @@
 {
+  "Comment": [
+    "Everything cloudlens calls, and nothing else. Every action is a read.",
+    "",
+    "The Deny at the bottom is the point of this document: it uses NotAction,",
+    "so anything absent from the list is refused even if another policy on the",
+    "role would allow it. That makes the file self-enforcing — the grant and",
+    "the guarantee are the same list, and a reviewer only has to read one.",
+    "",
+    "It also means this file has to stay current. An earlier version listed 9",
+    "actions and had fallen a long way behind the code: the Deny silently",
+    "blocked resource probing, Savings Plan recommendations and metric",
+    "listing, so most of the tool degraded to nothing on a role built from it.",
+    "Run `cloudlens doctor` to check a credential against what is actually",
+    "needed rather than against this file's word for it."
+  ],
   "Version": "2012-10-17",
   "Statement": [
     {
-      "Sid": "ReadTheBillingExportOnly",
+      "Sid": "ReadTheBillingExport",
       "Effect": "Allow",
-      "Action": [
-        "s3:GetObject",
-        "s3:ListBucket"
-      ],
+      "Action": ["s3:GetObject", "s3:ListBucket"],
       "Resource": [
-        "arn:aws:s3:::BILLING_BUCKET",
-        "arn:aws:s3:::BILLING_BUCKET/*"
+        "arn:aws:s3:::YOUR-CUR-BUCKET",
+        "arn:aws:s3:::YOUR-CUR-BUCKET/*"
       ]
     },
     {
-      "Sid": "FallbackWhenNoExportExists",
+      "Sid": "ReadTheBillWithoutAnExport",
       "Effect": "Allow",
       "Action": [
         "ce:GetCostAndUsage",
-        "ce:GetCostAndUsageWithResources"
+        "ce:GetCostAndUsageWithResources",
+        "ce:GetSavingsPlansPurchaseRecommendation"
       ],
       "Resource": "*"
     },
     {
-      "Sid": "IsAnythingActuallyUsingThis",
+      "Sid": "SeeWhetherResourcesAreActuallyUsed",
       "Effect": "Allow",
       "Action": [
         "cloudwatch:GetMetricStatistics",
-        "cloudwatch:ListMetrics"
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:DescribeAlarms"
       ],
       "Resource": "*"
     },
     {
-      "Sid": "FreeTierAllowancesAreNotInTheBill",
+      "Sid": "IdentifyWhatAResourceIsSoItCanBePriced",
       "Effect": "Allow",
       "Action": [
-        "freetier:GetFreeTierUsage"
+        "ec2:DescribeInstances",
+        "ec2:DescribeNatGateways",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "rds:DescribeDBInstances",
+        "ecr:DescribeRepositories",
+        "ecr:DescribeImages",
+        "ecr:GetLifecyclePolicy"
       ],
       "Resource": "*"
     },
     {
-      "Sid": "OwnershipForRecentlyCreatedResourcesOnly",
+      "Sid": "FreeTierAllowancesAreNotOnTheBill",
       "Effect": "Allow",
-      "Action": [
-        "cloudtrail:LookupEvents"
-      ],
+      "Action": "freetier:GetFreeTierUsage",
       "Resource": "*"
     },
     {
-      "Sid": "DenyEveryWriteAction",
+      "Sid": "AttributionOfLastResort",
+      "Effect": "Allow",
+      "Action": "cloudtrail:LookupEvents",
+      "Resource": "*"
+    },
+    {
+      "Sid": "NothingElse",
       "Effect": "Deny",
       "NotAction": [
         "s3:GetObject",
         "s3:ListBucket",
-        "cloudwatch:GetMetricStatistics",
-        "cloudwatch:ListMetrics",
-        "freetier:GetFreeTierUsage",
         "ce:GetCostAndUsage",
         "ce:GetCostAndUsageWithResources",
+        "ce:GetSavingsPlansPurchaseRecommendation",
+        "cloudwatch:GetMetricStatistics",
+        "cloudwatch:GetMetricData",
+        "cloudwatch:ListMetrics",
+        "cloudwatch:DescribeAlarms",
+        "ec2:DescribeInstances",
+        "ec2:DescribeNatGateways",
+        "elasticloadbalancing:DescribeLoadBalancers",
+        "rds:DescribeDBInstances",
+        "ecr:DescribeRepositories",
+        "ecr:DescribeImages",
+        "ecr:GetLifecyclePolicy",
+        "freetier:GetFreeTierUsage",
         "cloudtrail:LookupEvents",
         "sts:GetCallerIdentity"
       ],
