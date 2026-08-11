@@ -244,12 +244,22 @@ def build(
         )
 
     if effective_discount is None or effective_discount == 0:
+        # Two different situations, and calling both "this CUR" told a
+        # first-time user with no billing export that their CUR was missing
+        # columns. They do not have a CUR; that is why they are on this path.
+        from_export = bool(cur_source) and cur_source.lower() != "cost explorer"
         caveats.append(
             Caveat(
                 "warning",
-                "No negotiated discount is visible in this CUR, so rates are "
-                "public pricing. If this account has an EDP or private pricing "
-                "agreement, the CUR is missing its net_* columns.",
+                "No negotiated discount is visible in this billing export, so "
+                "rates are public pricing. If this account has an EDP or "
+                "private pricing agreement, the export is missing its net_* "
+                "columns."
+                if from_export else
+                "Cost Explorer does not expose negotiated rates, so rates here "
+                "are public pricing. On an account with an EDP or private "
+                "pricing agreement that overstates every finding — a billing "
+                "export carries the net_* columns that fix it.",
             )
         )
 

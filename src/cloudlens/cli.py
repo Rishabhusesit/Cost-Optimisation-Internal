@@ -581,6 +581,14 @@ def _assemble(
         store, cur_path, s3_region=s3_region, profile=profile,
         cost_explorer=cost_explorer,
     )
+    # What was actually read, not what was asked for. `cost_explorer` is the
+    # flag a user passed; with no --cur we fall back to Cost Explorer anyway,
+    # and the reconciliation gate reading the flag instead of the outcome
+    # compared Cost Explorer against Cost Explorer and reported "reconciled to
+    # invoice: yes". That is the strongest claim in the product passing on a
+    # comparison of a number with itself.
+    from_cost_explorer = cost_explorer or not cur_path
+    source_name = cur_path if not from_cost_explorer else "Cost Explorer"
     resources = inventory.build(store, ingested.schema)
     coverage = provenance.attribute(
         resources,
@@ -753,7 +761,9 @@ def _assemble(
     for item in suppressed:
         console.print(f"[dim]suppressed {item.finding_id}: {item.reason}[/dim]")
 
-    expected = _expected_totals(invoices, profile, cost_explorer=cost_explorer)
+    expected = _expected_totals(
+        invoices, profile, cost_explorer=from_cost_explorer
+    )
 
     # Replay each finding against the real bill. A saving proved against
     # history is worth more than any number of confident estimates.
@@ -763,7 +773,7 @@ def _assemble(
     backtests = backtest.run_all(store, findings, card)
 
     return report_model.build(
-        cur_source=cur_path,
+        cur_source=source_name,
         cur_dialect=ingested.schema.dialect.value,
         line_items=ingested.row_count,
         billing_periods=ingested.billing_periods,
