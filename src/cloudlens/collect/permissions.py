@@ -19,6 +19,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import date, timedelta
 
+from botocore.exceptions import NoCredentialsError
+
 # Not fatal on their own — the tool still runs without them, with less to say.
 OPTIONAL = "optional"
 REQUIRED = "required"
@@ -119,10 +121,18 @@ def run(*, profile: str | None = None, region: str = "us-east-1") -> list[Result
         try:
             probe()
             results.append(Result(check, True))
+        except NoCredentialsError:
+            # The first thing a new user gets wrong, and it used to read as a
+            # clean pass: botocore raises this with no error code, and treating
+            # a missing code as "permitted" told someone with no credentials at
+            # all that every permission was granted.
+            results.append(Result(check, False, "no credentials"))
         except Exception as exc:
             code = getattr(exc, "response", {}).get("Error", {}).get("Code", "")
-            # An empty account answers "nothing here", which is a grant.
-            if code in ("", "ValidationException", "InvalidParameterValue"):
+            # An empty account answers "nothing here", which is a grant and not
+            # a denial. Only these specific codes mean that; anything else,
+            # including no code at all, is not evidence of permission.
+            if code in ("ValidationException", "InvalidParameterValue"):
                 results.append(Result(check, True, "no data, but permitted"))
             else:
                 results.append(Result(check, False, code or type(exc).__name__))

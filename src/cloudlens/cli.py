@@ -1309,7 +1309,18 @@ def doctor(
     from cloudlens.collect import permissions
 
     who = permissions.caller(profile=profile)
-    console.print(f"\n[bold]Credential[/bold]  {who or 'could not identify'}")
+    if who is None:
+        # Every row would say no, which reads as an account that denied
+        # everything rather than a laptop that was never set up.
+        console.print(
+            "\n[red]No AWS credentials found.[/red]\n\n"
+            "  Set them up with [cyan]aws configure[/cyan], or for SSO "
+            "[cyan]aws sso login --profile NAME[/cyan].\n"
+            "  Then pass [cyan]--profile NAME[/cyan] if it is not the default."
+        )
+        raise typer.Exit(1)
+
+    console.print(f"\n[bold]Credential[/bold]  {who}")
 
     results = permissions.run(profile=profile, region=region)
     if not results:

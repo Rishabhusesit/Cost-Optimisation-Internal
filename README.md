@@ -165,6 +165,10 @@ rates**, plus existing waste attached to the code being touched.
 
 ## Giving it to someone else
 
+**[docs/FIRST-RUN.md](docs/FIRST-RUN.md) is the page to send them** — four
+commands from an empty laptop, including installing `uv` and pointing it at an
+account.
+
 Run this first, on any account that is not your own:
 
 ```bash

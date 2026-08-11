@@ -95,3 +95,47 @@ def test_no_credentials_at_all_reports_every_check_as_missing():
     with patch("boto3.Session", side_effect=Exception("no credentials")):
         results = permissions.run()
     assert results and not any(r.granted for r in results)
+
+
+def test_no_credentials_is_not_mistaken_for_permission():
+    """The first thing a new user gets wrong, and it used to read as a pass.
+
+    botocore raises NoCredentialsError with no error code, and treating a
+    missing code as "permitted but no data" told someone who had never run
+    `aws configure` that every permission was granted.
+    """
+    from botocore.exceptions import NoCredentialsError
+
+    session = MagicMock()
+    service = MagicMock()
+    for method in ("get_cost_and_usage", "list_metrics", "get_metric_statistics",
+                   "describe_alarms", "describe_instances", "describe_repositories",
+                   "describe_nat_gateways", "describe_load_balancers",
+                   "describe_db_instances", "get_free_tier_usage",
+                   "get_savings_plans_purchase_recommendation"):
+        setattr(service, method, MagicMock(side_effect=NoCredentialsError()))
+    session.client.return_value = service
+
+    with patch("boto3.Session", return_value=session):
+        results = permissions.run()
+
+    assert results
+    assert not any(r.granted for r in results)
+    assert any(r.blocking for r in results)
+
+
+def test_an_unrecognised_failure_is_not_read_as_a_grant():
+    """Only two codes mean 'permitted but empty'. Everything else is unknown,
+    and unknown must not be reported as yes."""
+    session = MagicMock()
+    service = MagicMock()
+    service.describe_repositories.side_effect = ClientError(
+        {"Error": {"Code": "ThrottlingException"}}, "op"
+    )
+    session.client.return_value = service
+
+    with patch("boto3.Session", return_value=session):
+        results = permissions.run()
+
+    ecr = next(r for r in results if r.check.action == "ecr:DescribeRepositories")
+    assert not ecr.granted
