@@ -763,6 +763,15 @@ def _assemble(
                 f"{', '.join(logs.missing_fields)}.[/yellow] Edge costs cannot "
                 "be computed — these fields are opt-in when the log is created."
             )
+    # Charges that end when a resource does belong in its saving: an endpoint
+    # holds public IPv4 addresses, an instance holds volumes, and none of them
+    # survive the deletion either.
+    from cloudlens.model import attached as _attached
+
+    findings = _attached.apply_to(
+        findings, store, profile=profile, months=months, regions=regions
+    )
+
     # Analyzers run independently, so the same spend can be claimed twice.
     # A service's findings must never sum to more than the service costs.
     from cloudlens.analyze import dedupe
@@ -1315,6 +1324,131 @@ def report(
         console.print(f"  [{colour}]{caveat.severity}:[/{colour}] {caveat.message}")
     if not built.caveats:
         console.print("  [green]No caveats — reconciled, rates measured, code read.[/green]")
+
+
+@app.command()
+def sweep(
+    profiles: str | None = typer.Option(
+        None, "--profiles",
+        help="Comma-separated AWS profiles. Defaults to every one configured.",
+    ),
+    top: int = typer.Option(3, "--top", help="Findings to show per account"),
+):
+    """Every account you can reach, ranked by what is avoidable.
+
+    One account at a time is the wrong unit for anyone holding more than one.
+    A consultant on a first engagement, or a platform team with forty
+    accounts, wants to know which to open first — and that is a question about
+    the fleet, not about any account in it.
+    """
+    import configparser
+    import os
+
+    if profiles:
+        names = [p.strip() for p in profiles.split(",") if p.strip()]
+    else:
+        parser = configparser.ConfigParser()
+        parser.read([
+            os.path.expanduser("~/.aws/config"),
+            os.path.expanduser("~/.aws/credentials"),
+        ])
+        names = sorted({
+            section.replace("profile ", "").strip()
+            for section in parser.sections()
+            if not section.startswith("sso-session")
+        })
+
+    if not names:
+        console.print(
+            "[red]No AWS profiles found.[/red] Configure one with "
+            "[cyan]aws configure --profile NAME[/cyan]."
+        )
+        raise typer.Exit(1)
+
+    from cloudlens.collect import permissions
+
+    results = []
+    unreachable = []
+    for name in names:
+        who = permissions.caller(profile=name)
+        if who is None:
+            # Expired SSO and typos are the common cases, and both are the
+            # user's to fix. Naming them beats dropping them silently.
+            unreachable.append((name, "no valid credentials"))
+            continue
+        try:
+            with console.status(f"Reading {name}..."):
+                with Store() as store:
+                    built = _assemble(
+                        store, None, None, None, "us-east-1",
+                        reconcile.DEFAULT_TOLERANCE, None,
+                        cost_explorer=True, profile=name,
+                    )
+                    spend = _monthly_spend(store)
+            priced = [f for f in built.findings if f.monthly_saving > 0]
+            results.append((name, who, spend, priced))
+        except Exception as exc:
+            unreachable.append((name, str(exc).split("\n")[0][:60]))
+
+    if not results:
+        console.print("[red]No account could be read.[/red]")
+        for name, why in unreachable:
+            console.print(f"  {name}: {why}")
+        raise typer.Exit(1)
+
+    results.sort(key=lambda r: -sum(f.monthly_saving for f in r[3]))
+
+    table = Table(title="Fleet", title_justify="left", header_style="bold")
+    table.add_column("Profile")
+    table.add_column("Account")
+    table.add_column("Spend/mo", justify="right")
+    table.add_column("Avoidable/mo", justify="right")
+    table.add_column("Share", justify="right")
+
+    total_spend = 0.0
+    total_saving = 0.0
+    for name, who, spend, priced in results:
+        saving = sum(f.monthly_saving for f in priced)
+        total_spend += spend
+        total_saving += saving
+        table.add_row(
+            name, who.split(" as ")[0], _money(spend), _money(saving),
+            f"{saving / spend * 100:.0f}%" if spend else "—",
+        )
+    console.print(table)
+    console.print(
+        f"\n[bold]{_money(total_saving)} a month avoidable across "
+        f"{len(results)} account(s)[/bold], of {_money(total_spend)} spent"
+        + (f" ({total_saving / total_spend * 100:.0f}%)" if total_spend else "")
+    )
+
+    for name, _, _, priced in results:
+        if not priced:
+            continue
+        console.print(f"\n[bold]{name}[/bold]")
+        for finding in priced[:top]:
+            console.print(
+                f"  {_money(finding.monthly_saving):>10}/mo  {finding.title}"
+            )
+
+    if unreachable:
+        console.print(
+            f"\n[yellow]{len(unreachable)} profile(s) could not be read.[/yellow] "
+            "Skipped rather than counted as clean:"
+        )
+        for name, why in unreachable:
+            console.print(f"  [dim]{name}: {why}[/dim]")
+
+
+def _monthly_spend(store: Store) -> float:
+    """Complete months if there are any, otherwise the partial one."""
+    from cloudlens.analyze import trends
+
+    summary = trends.period_summary(store)
+    complete = [total for _, total, done in summary if done]
+    if complete:
+        return sum(complete) / len(complete)
+    return sum(total for _, total, _ in summary)
 
 
 @app.command()
