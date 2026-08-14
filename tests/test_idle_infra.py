@@ -95,3 +95,69 @@ def test_a_shape_absent_from_the_bill_produces_no_finding(store):
         usage_type_fragment="LoadBalancerUsage", population=1,
     )]
     assert idle_infra.analyse(store, idle, months=1) == []
+
+
+def test_a_provisioned_table_nobody_reads_is_flagged():
+    """The service total is the wrong question.
+
+    On a real account the service-level check saw DynamoDB consuming 493,932
+    read units and found nothing — while all five provisioned tables sat at
+    zero, and the traffic belonged to a different on-demand table in another
+    region. The active table was not the one costing money.
+    """
+    from unittest.mock import MagicMock
+
+    ddb = MagicMock()
+    ddb.get_paginator.return_value.paginate.return_value = [
+        {"TableNames": ["Users"]}
+    ]
+    ddb.describe_table.return_value = {
+        "Table": {"ProvisionedThroughput": {
+            "ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}
+    }
+    cw = _cw(series={"ConsumedReadCapacityUnits": [{"m": 1}],
+                     "ConsumedWriteCapacityUnits": [{"m": 1}]},
+             all_metrics={"any": [{"MetricName": "x"}]})
+    session = MagicMock()
+    session.client.return_value = ddb
+
+    found = idle_infra._dynamodb_tables(session, cw, "us-west-2")
+    assert [f.resource for f in found] == ["Users"]
+
+
+def test_an_on_demand_table_is_never_called_idle():
+    """On-demand bills per request, so there is no reserved capacity to waste."""
+    from unittest.mock import MagicMock
+
+    ddb = MagicMock()
+    ddb.get_paginator.return_value.paginate.return_value = [
+        {"TableNames": ["Events"]}
+    ]
+    ddb.describe_table.return_value = {
+        "Table": {"ProvisionedThroughput": {
+            "ReadCapacityUnits": 0, "WriteCapacityUnits": 0}}
+    }
+    session = MagicMock()
+    session.client.return_value = ddb
+
+    assert idle_infra._dynamodb_tables(session, MagicMock(), "us-east-1") == []
+
+
+def test_a_table_with_traffic_is_left_alone():
+    from unittest.mock import MagicMock
+
+    ddb = MagicMock()
+    ddb.get_paginator.return_value.paginate.return_value = [
+        {"TableNames": ["Busy"]}
+    ]
+    ddb.describe_table.return_value = {
+        "Table": {"ProvisionedThroughput": {
+            "ReadCapacityUnits": 5, "WriteCapacityUnits": 5}}
+    }
+    cw = MagicMock()
+    cw.list_metrics.return_value = {"Metrics": [{"MetricName": "x"}]}
+    cw.get_metric_statistics.return_value = {"Datapoints": [{"Sum": 493932.0}]}
+    session = MagicMock()
+    session.client.return_value = ddb
+
+    assert idle_infra._dynamodb_tables(session, cw, "us-west-2") == []

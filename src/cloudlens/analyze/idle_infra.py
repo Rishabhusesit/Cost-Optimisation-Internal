@@ -58,6 +58,7 @@ def probe(*, profile: str | None = None, regions: tuple[str, ...] = ()) -> list[
 
         out.extend(_nat_gateways(session, cw, region))
         out.extend(_load_balancers(session, cw, region))
+        out.extend(_dynamodb_tables(session, cw, region))
     return out
 
 
@@ -161,6 +162,64 @@ def _load_balancers(session, cw, region: str) -> list[Idle]:
                 unit="requests" if application else "active flows",
                 usage_type_fragment="LoadBalancerUsage",
                 population=len(balancers),
+            )
+        )
+    return found
+
+
+def _dynamodb_tables(session, cw, region: str) -> list[Idle]:
+    """Provisioned tables nothing reads or writes.
+
+    Provisioned throughput bills by the hour for capacity reserved whether or
+    not a request arrives; on-demand tables bill per request and cannot be
+    idle in this sense, so they are skipped rather than flagged.
+
+    Per table, because the service total is the wrong question. On a real
+    account the service-level check reported DynamoDB active on 493,932 read
+    units and so found nothing — while all five provisioned tables sat at zero
+    and the traffic belonged to a different, on-demand table in another
+    region. The active table was not the one costing money.
+    """
+    try:
+        ddb = session.client("dynamodb", region_name=region)
+        names = [
+            name for page in ddb.get_paginator("list_tables").paginate()
+            for name in page.get("TableNames", [])
+        ]
+    except Exception:
+        return []
+
+    found = []
+    for name in names:
+        try:
+            table = ddb.describe_table(TableName=name)["Table"]
+        except Exception:
+            continue
+
+        throughput = table.get("ProvisionedThroughput") or {}
+        reserved = (
+            throughput.get("ReadCapacityUnits", 0)
+            + throughput.get("WriteCapacityUnits", 0)
+        )
+        if reserved <= 0:
+            continue  # on-demand: billed per request, never idle capacity
+
+        used = 0.0
+        seen = False
+        for metric in ("ConsumedReadCapacityUnits", "ConsumedWriteCapacityUnits"):
+            total = _total(cw, "AWS/DynamoDB", metric, "TableName", name)
+            if total is not None:
+                seen = True
+                used += total
+        if not seen or used > 0:
+            continue
+
+        found.append(
+            Idle(
+                kind="DynamoDB table", resource=name, region=region,
+                measured=0.0, unit="capacity units consumed",
+                usage_type_fragment="CapacityUnit-Hrs",
+                population=len([n for n in names]),
             )
         )
     return found
