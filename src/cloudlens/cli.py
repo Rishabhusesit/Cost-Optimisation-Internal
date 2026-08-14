@@ -154,9 +154,68 @@ def check(
             console.print(f"  · …and {len(unpriced) - 8} more")
         console.print()
 
+    _print_since_baseline(built.findings, spend, profile)
+
     console.print(
         "[dim]Nothing has been changed. These are suggestions.[/dim]"
     )
+
+
+def _print_since_baseline(findings, spend: float, profile: str | None) -> None:
+    """What has changed since a baseline, if one was ever taken."""
+    from cloudlens.collect import permissions
+    from cloudlens.model import snapshot as snap
+
+    who = permissions.caller(profile=profile)
+    if who is None:
+        return
+    before = snap.read(who.split(" as ")[0])
+    if before is None:
+        return
+
+    change = snap.compare(
+        before, findings, monthly_spend=spend,
+        rules_run=sorted({f.rule_id for f in findings}),
+    )
+    if not (change.resolved or change.appeared or change.unverifiable):
+        return
+
+    console.print(
+        f"\n[bold]Since {before.taken}[/bold] ({change.days} days)"
+    )
+
+    for item in change.resolved:
+        console.print(
+            f"  [green]gone[/green]  {_money(item.monthly_saving):>10}/mo  "
+            f"{item.title}"
+        )
+    for item in change.appeared:
+        console.print(
+            f"  [yellow]new[/yellow]   {_money(item.monthly_saving):>10}/mo  "
+            f"{item.title}"
+        )
+
+    if change.resolved:
+        moved = -change.spend_delta
+        if change.bill_moved_as_predicted:
+            console.print(
+                f"\n  The bill fell {_money(moved)}/month against "
+                f"{_money(change.predicted)} of findings that went away."
+            )
+        else:
+            console.print(
+                f"\n  Those findings are gone, but the bill moved "
+                f"{_money(-moved)}/month against {_money(change.predicted)} "
+                "predicted. A month holds other decisions too — this is "
+                "corroboration, not proof, and here it does not corroborate."
+            )
+
+    if change.unverifiable:
+        console.print(
+            f"\n  [dim]{len(change.unverifiable)} earlier finding(s) cannot be "
+            "checked: the rule that found them did not run this time. A "
+            "withdrawn permission looks exactly like a fix from here.[/dim]"
+        )
 
 
 @app.command()
@@ -1324,6 +1383,60 @@ def report(
         console.print(f"  [{colour}]{caveat.severity}:[/{colour}] {caveat.message}")
     if not built.caveats:
         console.print("  [green]No caveats — reconciled, rates measured, code read.[/green]")
+
+
+@app.command()
+def snapshot(
+    profile: str | None = typer.Option(None, "--profile", help="AWS profile"),
+    cur_path: str | None = typer.Option(None, "--cur"),
+    directory: Path | None = typer.Option(
+        None, "--dir", help="Where to keep snapshots. Defaults to ~/.cloudlens."
+    ),
+):
+    """Record what this account looks like today, to check against later.
+
+    Every cost tool projects; none look back. Take this before acting on a
+    finding and a later `check` can say whether the bill actually moved —
+    which is the only honest answer to "do these numbers materialise".
+
+    Take it now rather than later: a baseline written next month proves
+    nothing about this one.
+    """
+    from cloudlens.collect import permissions
+    from cloudlens.model import snapshot as snap
+
+    who = permissions.caller(profile=profile)
+    if who is None:
+        console.print("[red]No AWS credentials found.[/red]")
+        raise typer.Exit(1)
+    account = who.split(" as ")[0]
+
+    with Store() as store:
+        with console.status("Reading the account..."):
+            built = _assemble(
+                store, cur_path, None, None, "us-east-1",
+                reconcile.DEFAULT_TOLERANCE, None,
+                cost_explorer=not cur_path, profile=profile,
+            )
+            spend = _monthly_spend(store)
+
+    taken = snap.capture(
+        built.findings, account=account, monthly_spend=spend,
+        rules_run=sorted({f.rule_id for f in built.findings}),
+    )
+    written = snap.write(taken, directory=directory)
+
+    console.print(
+        f"\n[green]Baseline recorded[/green] for {account} — "
+        f"{_money(spend)}/month, {len(taken.findings)} finding(s) worth "
+        f"{_money(taken.avoidable)}/month"
+    )
+    console.print(f"[dim]{written}[/dim]")
+    console.print(
+        "\n[dim]Act on the findings, then run `cloudlens check` again in a "
+        "month. It will report what went away and whether the bill moved with "
+        "it.[/dim]"
+    )
 
 
 @app.command()

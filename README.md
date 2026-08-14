@@ -152,6 +152,7 @@ rates**, plus existing waste attached to the code being touched.
 |---|---|
 | `doctor` | **Run this first on someone else's account.** What the credential can and cannot see |
 | `sweep` | Every account you can reach, ranked by what is avoidable |
+| `snapshot` | Record today, so a later `check` can say whether the bill actually moved |
 | `check` | **Start here.** What is wasting money, in plain English |
 | `scan` | Rate card and reconciliation |
 | `trends` · `profile` | What changed, what spiked, weekly usage rhythm |
