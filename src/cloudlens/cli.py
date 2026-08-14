@@ -596,7 +596,7 @@ def _assemble(
         unallocated_pool=inventory.unattributed_spend(store),
     )
     from cloudlens.analyze import commitments as _commitments
-    from cloudlens.analyze import idle_infra, lifecycle_gaps, rightsize
+    from cloudlens.analyze import generation, idle_infra, lifecycle_gaps, rightsize
 
     findings = _commitments.analyse(_commitments.fetch(profile=profile))
     findings += engine.run(
@@ -707,6 +707,18 @@ def _assemble(
             store,
             lifecycle_gaps.probe_ecr(profile=profile, regions=regions),
             lifecycle_gaps.probe_metrics(profile=profile, regions=regions),
+            months=months,
+        ),
+    )
+
+    # Superseded hardware and snapshots of volumes that are gone: the same
+    # workload, bought worse, rather than a workload nobody needs.
+    findings += _optional(
+        "old generations and orphaned snapshots",
+        lambda: generation.analyse(
+            store,
+            generation.probe_snapshots(profile=profile, regions=regions),
+            generation.probe_generation(profile=profile, regions=regions),
             months=months,
         ),
     )

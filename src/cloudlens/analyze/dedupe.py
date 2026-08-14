@@ -56,13 +56,73 @@ def _rank(rule_id: str) -> int:
         return len(PRECEDENCE)
 
 
+# Rules that each make one resource cheaper without removing it. Two of them
+# on the same resource are two ways to spend less on the same dollars, so
+# adding them together claims a saving neither delivers.
+PRICE_REDUCTIONS = frozenset({
+    "instance-larger-than-its-work",
+    "superseded-instance-generation",
+    "fargate-x86-to-graviton",
+    "gp2-to-gp3",
+})
+
+
+def _same_resource(
+    findings: list[Finding],
+) -> tuple[list[Finding], list[Suppression]]:
+    """Keep one price reduction per resource, the largest.
+
+    A t2.large peaking at 4% is both oversized and a generation behind. Priced
+    separately that is 50% and 10% of the same instance, and reported together
+    it claims 60% of a machine that can only get about 55% cheaper. The
+    remedies are not additive because the second applies to what the first
+    leaves.
+    """
+    from cloudlens.cli import PLACEHOLDER_IDS
+
+    best: dict[str, Finding] = {}
+    order: list[Finding] = []
+    dropped: list[Suppression] = []
+
+    for finding in findings:
+        resource = finding.resource_id
+        if (
+            finding.rule_id not in PRICE_REDUCTIONS
+            or not resource
+            or resource in PLACEHOLDER_IDS
+        ):
+            order.append(finding)
+            continue
+
+        incumbent = best.get(resource)
+        if incumbent is None:
+            best[resource] = finding
+            order.append(finding)
+        elif finding.monthly_saving > incumbent.monthly_saving:
+            best[resource] = finding
+            order[order.index(incumbent)] = finding
+            dropped.append(Suppression(
+                incumbent.id, finding.rule_id,
+                f"{resource} is already covered by a larger reduction; the two "
+                "apply to the same dollars and do not add",
+            ))
+        else:
+            dropped.append(Suppression(
+                finding.id, incumbent.rule_id,
+                f"{resource} is already covered by a larger reduction; the two "
+                "apply to the same dollars and do not add",
+            ))
+
+    return order, dropped
+
+
 def apply(
     store: Store, findings: list[Finding], *, months: int = 1
 ) -> tuple[list[Finding], list[Suppression]]:
     """Drop findings whose money is already claimed by a stronger one."""
     spend = _spend_by_service(store, months)
+    findings, suppressed = _same_resource(findings)
     kept: list[Finding] = []
-    suppressed: list[Suppression] = []
 
     # Group by the service each finding is about. Findings with no service
     # attached are passed through untouched — we cannot reason about overlap
